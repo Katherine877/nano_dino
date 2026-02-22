@@ -6,7 +6,21 @@ operator_dino_weight: 0.25
 patch_ibot_weight: 1.0
 icon_sup_weight: 1.0
 
-teacher_temp: 0.04
+# Teacher target construction
+# - centering: EMA center + sharpening
+# - sinkhorn_knopp: Sinkhorn assignments + sharpening
+teacher_target_mode: sinkhorn_knopp
+sinkhorn_iterations: 3
+
+# Teacher temperature schedule (default should remain scheduled; use constant only for ablation/debug)
+teacher_temp_schedule: warmup_constant   # constant | warmup_constant | warmup_cosine
+teacher_temp_warmup_start: 0.04
+teacher_temp_warmup_end: 0.07
+teacher_temp_warmup_steps: 1000
+teacher_temp: 0.07
+# Used only when teacher_temp_schedule=warmup_cosine
+teacher_temp_final: 0.07
+
 student_temp: 0.1
 center_momentum: 0.9
 

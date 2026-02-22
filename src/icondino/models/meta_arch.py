@@ -10,6 +10,7 @@ from icondino.losses.dino_ibot import (
     cross_entropy_from_probs,
     student_log_probs,
     teacher_probs_with_center,
+    teacher_probs_with_sinkhorn,
     update_center_ema,
 )
 from .icon.icon_model import IconModel
@@ -49,6 +50,13 @@ class IconMetaArch(nn.Module):
         self.teacher_temp = float(self.loss_cfg.get("teacher_temp", 0.04))
         self.student_temp = float(self.loss_cfg.get("student_temp", 0.1))
         self.center_momentum = float(self.loss_cfg.get("center_momentum", 0.9))
+        self.teacher_target_mode = str(self.loss_cfg.get("teacher_target_mode", "centering"))
+        if self.teacher_target_mode not in {"centering", "sinkhorn_knopp"}:
+            raise ValueError(
+                f"Unsupported loss.teacher_target_mode={self.teacher_target_mode}; "
+                "expected one of {'centering', 'sinkhorn_knopp'}"
+            )
+        self.sinkhorn_iterations = int(self.loss_cfg.get("sinkhorn_iterations", 3))
 
         self.register_buffer("episode_center", torch.zeros(int(model_cfg["heads"]["episode_prototypes"])))
         self.register_buffer("operator_center", torch.zeros(int(model_cfg["heads"]["operator_prototypes"])))
@@ -125,15 +133,26 @@ class IconMetaArch(nn.Module):
         losses["icon_sup_loss"] = icon_sup
         total = total + self.loss_weights.icon_sup * icon_sup
 
-        with torch.no_grad():
-            update_center_ema(self.episode_center, teacher_out.episode_logits, self.center_momentum)
-            if self.loss_weights.operator_dino > 0:
-                update_center_ema(self.operator_center, teacher_out.operator_logits, self.center_momentum)
-            eligible_mask = batch["teacher_global"]["eligible_mask"]
-            if torch.any(eligible_mask):
-                update_center_ema(self.patch_center, teacher_out.patch_logits[eligible_mask], self.center_momentum)
+        if self.teacher_target_mode == "centering":
+            with torch.no_grad():
+                update_center_ema(self.episode_center, teacher_out.episode_logits, self.center_momentum)
+                if self.loss_weights.operator_dino > 0:
+                    update_center_ema(self.operator_center, teacher_out.operator_logits, self.center_momentum)
+                eligible_mask = batch["teacher_global"]["eligible_mask"]
+                if torch.any(eligible_mask):
+                    update_center_ema(self.patch_center, teacher_out.patch_logits[eligible_mask], self.center_momentum)
 
         return total, losses
+
+    def _teacher_probs(self, teacher_logits: torch.Tensor, center: torch.Tensor, teacher_temp: float) -> torch.Tensor:
+        if self.teacher_target_mode == "centering":
+            center_shape = (1,) * (teacher_logits.ndim - 1) + (-1,)
+            return teacher_probs_with_center(teacher_logits, center.view(*center_shape), teacher_temp)
+        return teacher_probs_with_sinkhorn(
+            teacher_logits,
+            teacher_temp=teacher_temp,
+            n_iterations=self.sinkhorn_iterations,
+        )
 
     def _dino_cls_loss(
         self,
@@ -145,7 +164,7 @@ class IconMetaArch(nn.Module):
         student_temp: float,
     ) -> torch.Tensor:
         # teacher/global: [B, G, P], student_global: [B, G, P], student_local: [B, L, P]
-        teacher_probs = teacher_probs_with_center(teacher_logits, center.view(1, 1, -1), teacher_temp)
+        teacher_probs = self._teacher_probs(teacher_logits, center, teacher_temp)
         student_global_logp = student_log_probs(student_global_logits, student_temp)
         student_local_logp = student_log_probs(student_local_logits, student_temp)
 
@@ -182,7 +201,7 @@ class IconMetaArch(nn.Module):
         Positives are records in the same batch sharing the same operator key (currently `eqn_id`).
         Teacher always uses global views; student uses global+local views of other records in the same group.
         """
-        teacher_probs = teacher_probs_with_center(teacher_logits, center.view(1, 1, -1), teacher_temp)
+        teacher_probs = self._teacher_probs(teacher_logits, center, teacher_temp)
         student_global_logp = student_log_probs(student_global_logits, student_temp)
         student_local_logp = student_log_probs(student_local_logits, student_temp)
 
@@ -221,7 +240,7 @@ class IconMetaArch(nn.Module):
         # [B, G, N, P]
         if not torch.any(ibot_mask):
             return torch.zeros((), device=teacher_patch_logits.device)
-        teacher_probs = teacher_probs_with_center(teacher_patch_logits, center.view(1, 1, 1, -1), teacher_temp)
+        teacher_probs = self._teacher_probs(teacher_patch_logits, center, teacher_temp)
         student_logp = student_log_probs(student_patch_logits, student_temp)
         ce = cross_entropy_from_probs(teacher_probs[ibot_mask], student_logp[ibot_mask])
         return ce.mean()

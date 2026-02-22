@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+import math
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,51 @@ def choose_device(cfg: DictConfig) -> torch.device:
     return torch.device(mode)
 
 
+def _cosine_interp(start: float, end: float, t01: float) -> float:
+    t = min(max(float(t01), 0.0), 1.0)
+    return float(end + 0.5 * (start - end) * (1.0 + math.cos(math.pi * t)))
+
+
+def teacher_momentum_at_step(cfg: DictConfig, step: int, max_steps: int) -> float:
+    train_cfg = cfg.train
+    schedule = str(train_cfg.get("teacher_momentum_schedule", "constant"))
+    start = float(train_cfg.get("teacher_momentum_base", train_cfg.get("teacher_momentum", 0.996)))
+    end = float(train_cfg.get("teacher_momentum_final", start))
+    if schedule == "constant" or max_steps <= 1:
+        return float(start)
+    if schedule == "cosine":
+        t = (step - 1) / max(max_steps - 1, 1)
+        return _cosine_interp(start, end, t)
+    raise ValueError(f"Unsupported train.teacher_momentum_schedule={schedule}")
+
+
+def teacher_temp_at_step(cfg: DictConfig, step: int, max_steps: int) -> float:
+    loss_cfg = cfg.loss
+    schedule = str(loss_cfg.get("teacher_temp_schedule", "constant"))
+    base = float(loss_cfg.get("teacher_temp", 0.04))
+    if schedule == "constant":
+        return base
+
+    warmup_steps = int(loss_cfg.get("teacher_temp_warmup_steps", 0))
+    warmup_start = float(loss_cfg.get("teacher_temp_warmup_start", base))
+    warmup_end = float(loss_cfg.get("teacher_temp_warmup_end", base))
+    if warmup_steps > 0 and step <= warmup_steps:
+        t = (step - 1) / max(warmup_steps - 1, 1)
+        return float(warmup_start + (warmup_end - warmup_start) * t)
+
+    if schedule == "warmup_constant":
+        return warmup_end if warmup_steps > 0 else base
+
+    if schedule == "warmup_cosine":
+        end_temp = float(loss_cfg.get("teacher_temp_final", warmup_end if warmup_steps > 0 else base))
+        start_temp = warmup_end if warmup_steps > 0 else base
+        remain_steps = max(max_steps - warmup_steps, 1)
+        t = (step - warmup_steps - 1) / max(remain_steps - 1, 1)
+        return _cosine_interp(start_temp, end_temp, t)
+
+    raise ValueError(f"Unsupported loss.teacher_temp_schedule={schedule}")
+
+
 def save_checkpoint(model, optimizer, cfg: DictConfig, step: int) -> str:
     save_dir = Path(str(cfg.train.checkpoint_dir))
     save_dir.mkdir(parents=True, exist_ok=True)
@@ -79,7 +125,6 @@ def main(cfg: DictConfig) -> None:
 
         max_steps = int(cfg.train.max_steps)
         grad_clip = float(cfg.train.grad_clip_norm)
-        ema_momentum = float(cfg.train.teacher_momentum)
         log_every = int(cfg.train.log_every)
         run_valid_smoke = bool(cfg.train.run_valid_smoke)
         save_every = int(cfg.train.save_every_steps)
@@ -93,16 +138,20 @@ def main(cfg: DictConfig) -> None:
             batch = move_to_device(batch, device)
 
             optimizer.zero_grad(set_to_none=True)
-            total_loss, loss_dict = model.compute_losses(batch)
+            teacher_temp = teacher_temp_at_step(cfg, step, max_steps)
+            total_loss, loss_dict = model.compute_losses(batch, teacher_temp=teacher_temp)
             total_loss.backward()
             if grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(model.student.parameters(), grad_clip)
             optimizer.step()
+            ema_momentum = teacher_momentum_at_step(cfg, step, max_steps)
             model.update_teacher(ema_momentum)
 
             if step % log_every == 0 or step == 1 or step == max_steps:
                 metrics = {k: float(v.detach().cpu().item()) for k, v in loss_dict.items()}
                 metrics["total_loss"] = float(total_loss.detach().cpu().item())
+                metrics["teacher_temp"] = float(teacher_temp)
+                metrics["teacher_momentum"] = float(ema_momentum)
                 msg = " ".join([f"{k}={v:.6f}" for k, v in metrics.items()])
                 print(f"[train] step={step} {msg}")
                 wandb_log(wandb_run, {f"train/{k}": v for k, v in metrics.items()}, step=step)
@@ -119,9 +168,11 @@ def main(cfg: DictConfig) -> None:
             with torch.no_grad():
                 batch = next(iter(valid_loader))
                 batch = move_to_device(batch, device)
-                total_loss, loss_dict = model.compute_losses(batch)
+                final_teacher_temp = teacher_temp_at_step(cfg, max_steps, max_steps)
+                total_loss, loss_dict = model.compute_losses(batch, teacher_temp=final_teacher_temp)
                 metrics = {k: float(v.detach().cpu().item()) for k, v in loss_dict.items()}
                 metrics["total_loss"] = float(total_loss.detach().cpu().item())
+                metrics["teacher_temp"] = float(final_teacher_temp)
                 msg = " ".join([f"{k}={v:.6f}" for k, v in metrics.items()])
                 print(f"[valid-smoke] {msg}")
                 wandb_log(wandb_run, {f"valid_smoke/{k}": v for k, v in metrics.items()}, step=max_steps)

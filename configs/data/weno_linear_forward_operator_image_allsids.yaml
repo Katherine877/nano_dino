@@ -15,14 +15,15 @@ demo_num: 99
 sample_demo_num: 99
 quest_num: 1
 
-batch_size: 1
-valid_batch_size: 1
-num_workers: 0
-pin_memory: false
+# H200 probe (2026-02-22, small queue): x_window8 + current defaults passes at 192, OOM at 256.
+batch_size: 192
+# Keep valid-smoke smaller than train batch for safer headroom / CPU memory.
+valid_batch_size: 64
+num_workers: 4
+pin_memory: true
 
 # Optional cap (null = use all sids for each eqn_id, matching the requested experiment)
 max_records_per_operator: null
 
 operator_group_sampling:
   enabled: false
-

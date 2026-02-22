@@ -1,5 +1,5 @@
 global_views: 2
-local_views: 2
+local_views: 8
 local_x_points: 32
 
 global_noise_std: 0.01
