@@ -9,7 +9,7 @@ import torch
 from omegaconf import DictConfig, OmegaConf
 
 from icondino.data.collate import IconBatchCollator
-from icondino.data.datasets.icon_prompts import IconPromptDataset
+from icondino.data.datasets.icon_prompts import IconOperatorPromptDataset, IconPromptDataset
 from icondino.eval.icon_metrics import rmse
 from icondino.models.meta_arch import IconMetaArch
 from icondino.train.train import choose_device, move_to_device, set_seed
@@ -21,7 +21,10 @@ def build_eval_loader(cfg: DictConfig, demo_num: int):
 
     data_cfg = OmegaConf.create(OmegaConf.to_container(cfg.data, resolve=True))
     data_cfg.demo_num = demo_num
-    data_cfg.sample_demo_num = int(cfg.eval.sample_demo_num)
+    if str(data_cfg.get("instance_level", "record")) in {"operator", "operator_image"}:
+        data_cfg.sample_demo_num = demo_num
+    else:
+        data_cfg.sample_demo_num = int(cfg.eval.sample_demo_num)
     data_cfg.num_workers = 0  # deterministic and simpler HDF5 eval on login node/GPU node
 
     views_cfg = OmegaConf.create(OmegaConf.to_container(cfg.views, resolve=True))
@@ -29,7 +32,13 @@ def build_eval_loader(cfg: DictConfig, demo_num: int):
     views_cfg.local_noise_std = 0.0
     views_cfg.noise_apply_prob = 0.0
 
-    dataset = IconPromptDataset(split="valid", cfg=data_cfg, patch_cfg=cfg.patch, views_cfg=views_cfg)
+    instance_level = str(data_cfg.get("instance_level", "record"))
+    if instance_level == "record":
+        dataset = IconPromptDataset(split="valid", cfg=data_cfg, patch_cfg=cfg.patch, views_cfg=views_cfg)
+    elif instance_level in {"operator", "operator_image"}:
+        dataset = IconOperatorPromptDataset(split="valid", cfg=data_cfg, patch_cfg=cfg.patch, views_cfg=views_cfg)
+    else:
+        raise ValueError(f"Unsupported data.instance_level={instance_level}")
 
     loss_cfg = OmegaConf.create(OmegaConf.to_container(cfg.loss, resolve=True))
     loss_cfg.patch_mask_sample_probability = 0.0  # no masking for direct prediction eval

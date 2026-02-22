@@ -1,0 +1,5 @@
+# Option C (whole-pair token) for current WENO linear data where X=100.
+# Implemented via one x-window patch covering the entire spatial grid.
+window_size: 100
+window_stride: 100
+

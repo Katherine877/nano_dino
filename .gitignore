@@ -25,6 +25,9 @@ dist/
 
 # Logs
 *.log
+# PBS job stdout/stderr files (e.g. foo.o123456 / foo.e123456)
+*.o[0-9]*
+*.e[0-9]*
 
 # Runtime symlinks / heavy runtime paths (created locally via setup script)
 /data

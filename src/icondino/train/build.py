@@ -5,18 +5,30 @@ from typing import Any
 from torch.utils.data import DataLoader
 
 from icondino.data.collate import IconBatchCollator
-from icondino.data.datasets.icon_prompts import IconPromptDataset
+from icondino.data.datasets.icon_prompts import IconOperatorPromptDataset, IconPromptDataset
 from icondino.data.samplers import OperatorGroupedBatchSampler
 from icondino.models.meta_arch import IconMetaArch
 
 
+def _build_dataset(split: str, cfg: Any):
+    instance_level = str(cfg.data.get("instance_level", "record"))
+    if instance_level == "record":
+        return IconPromptDataset(split=split, cfg=cfg.data, patch_cfg=cfg.patch, views_cfg=cfg.views)
+    if instance_level in {"operator", "operator_image"}:
+        return IconOperatorPromptDataset(split=split, cfg=cfg.data, patch_cfg=cfg.patch, views_cfg=cfg.views)
+    raise ValueError(f"Unsupported data.instance_level={instance_level}")
+
+
 def build_dataloaders(cfg: Any):
-    train_ds = IconPromptDataset(split="train", cfg=cfg.data, patch_cfg=cfg.patch, views_cfg=cfg.views)
-    valid_ds = IconPromptDataset(split="valid", cfg=cfg.data, patch_cfg=cfg.patch, views_cfg=cfg.views)
+    train_ds = _build_dataset(split="train", cfg=cfg)
+    valid_ds = _build_dataset(split="valid", cfg=cfg)
     collator = IconBatchCollator(cfg.loss)
 
     group_sampling_cfg = cfg.data.get("operator_group_sampling", {})
     grouped_sampling_enabled = bool(group_sampling_cfg.get("enabled", False))
+    if str(cfg.data.get("instance_level", "record")) in {"operator", "operator_image"}:
+        # Dataset items are already operator-grouped; additional grouped sampling is redundant.
+        grouped_sampling_enabled = False
     if grouped_sampling_enabled:
         batch_sampler = OperatorGroupedBatchSampler(
             batch_size=int(cfg.data.batch_size),

@@ -26,6 +26,8 @@ class ViewConfig:
     global_views: int
     local_views: int
     local_x_points: int
+    local_view_mode: str
+    local_demo_num: int | None
     global_noise_std: float
     local_noise_std: float
     noise_apply_prob: float
@@ -48,28 +50,57 @@ class DataAugmentationICON:
             global_views=int(view_cfg.get("global_views", 2)),
             local_views=int(view_cfg.get("local_views", 2)),
             local_x_points=int(view_cfg.get("local_x_points", 32)),
+            local_view_mode=str(view_cfg.get("local_view_mode", "x_crop")),
+            local_demo_num=(
+                None
+                if view_cfg.get("local_demo_num", None) is None
+                else int(view_cfg.get("local_demo_num"))
+            ),
             global_noise_std=float(view_cfg.get("global_noise_std", 0.0)),
             local_noise_std=float(view_cfg.get("local_noise_std", 0.0)),
             noise_apply_prob=float(view_cfg.get("noise_apply_prob", 1.0)),
         )
         if self.views.global_views != 2:
             raise ValueError("Phase-1 implementation expects exactly 2 global views")
+        if self.views.local_view_mode not in {"x_crop", "demo_subset"}:
+            raise ValueError(f"Unsupported local_view_mode={self.views.local_view_mode}")
 
     def __call__(self, episode: dict[str, Any], rng: np.random.Generator) -> dict[str, Any]:
         global_views = [
-            self._make_view(episode, rng=rng, x_slice=None, noise_std=self.views.global_noise_std)
+            self._make_view(episode, rng=rng, x_slice=None, noise_std=self.views.global_noise_std, demo_indices=None)
             for _ in range(self.views.global_views)
         ]
         local_views = []
-        x_points = int(episode["x_points"])
         for _ in range(self.views.local_views):
-            if self.views.local_x_points >= x_points:
-                x_slice = slice(0, x_points)
+            if self.views.local_view_mode == "x_crop":
+                x_points = int(episode["x_points"])
+                if self.views.local_x_points >= x_points:
+                    x_slice = slice(0, x_points)
+                else:
+                    max_start = x_points - self.views.local_x_points
+                    start = int(rng.integers(0, max_start + 1))
+                    x_slice = slice(start, start + self.views.local_x_points)
+                demo_indices = None
             else:
-                max_start = x_points - self.views.local_x_points
-                start = int(rng.integers(0, max_start + 1))
-                x_slice = slice(start, start + self.views.local_x_points)
-            local_views.append(self._make_view(episode, rng=rng, x_slice=x_slice, noise_std=self.views.local_noise_std))
+                x_slice = None
+                n_demo = int(episode["demo_cond_k"].shape[0])
+                local_demo_num = self.views.local_demo_num
+                if local_demo_num is None:
+                    local_demo_num = max(1, n_demo // 2)
+                local_demo_num = max(1, min(int(local_demo_num), n_demo))
+                if local_demo_num >= n_demo:
+                    demo_indices = np.arange(n_demo, dtype=np.int64)
+                else:
+                    demo_indices = np.sort(rng.choice(n_demo, size=local_demo_num, replace=False)).astype(np.int64)
+            local_views.append(
+                self._make_view(
+                    episode,
+                    rng=rng,
+                    x_slice=x_slice,
+                    noise_std=self.views.local_noise_std,
+                    demo_indices=demo_indices,
+                )
+            )
         return {
             "global_views": global_views,
             "local_views": local_views,
@@ -82,6 +113,7 @@ class DataAugmentationICON:
         rng: np.random.Generator,
         x_slice: slice | None,
         noise_std: float,
+        demo_indices: np.ndarray | None,
     ) -> dict[str, np.ndarray]:
         token_parts: list[dict[str, np.ndarray]] = []
 
@@ -107,7 +139,12 @@ class DataAugmentationICON:
                 )
             )
 
-        for demo_idx in range(episode["demo_cond_k"].shape[0]):
+        if demo_indices is None:
+            demo_iter = range(episode["demo_cond_k"].shape[0])
+        else:
+            demo_iter = [int(i) for i in np.asarray(demo_indices).tolist()]
+
+        for _local_slot, demo_idx in enumerate(demo_iter):
             add_sequence(
                 role="demo_cond",
                 slot_id=demo_idx,

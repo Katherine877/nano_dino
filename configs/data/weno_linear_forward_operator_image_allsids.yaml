@@ -1,0 +1,28 @@
+# Operator-image mode: one instance = one fixed operator (one eqn_id / one f)
+# Global view uses all available sids for that operator (one sampled pair per sid).
+# Local views use a subset of demo sids (configured in views.local_demo_num).
+root: ${oc.env:ICON_WENO_LINEAR_ROOT,/scratch/e1583532/data/data_weno_linear}
+train_glob: ${data.root}/train*forward*.h5
+valid_glob: ${data.root}/valid*forward*.h5
+forward_only: true
+
+instance_level: operator_image
+kfeat: x
+
+# In current data each operator has 100 sids, so operator-instance uses:
+# 99 demo records + 1 quest record (one sampled pair per record).
+demo_num: 99
+sample_demo_num: 99
+quest_num: 1
+
+batch_size: 1
+valid_batch_size: 1
+num_workers: 0
+pin_memory: false
+
+# Optional cap (null = use all sids for each eqn_id, matching the requested experiment)
+max_records_per_operator: null
+
+operator_group_sampling:
+  enabled: false
+

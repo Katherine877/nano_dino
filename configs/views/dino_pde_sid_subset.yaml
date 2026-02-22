@@ -1,0 +1,13 @@
+global_views: 2
+local_views: 2
+
+# Local views are formed by selecting a subset of demo records (different initial conditions),
+# not by x-cropping.
+local_view_mode: demo_subset
+local_demo_num: 32
+local_x_points: 32  # ignored in demo_subset mode
+
+global_noise_std: 0.01
+local_noise_std: 0.01
+noise_apply_prob: 1.0
+
