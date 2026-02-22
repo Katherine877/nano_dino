@@ -1,0 +1,19 @@
+hierarchy_mode: shared_token_dual_heads  # shared_token_dual_heads | dual_tokens
+
+d_model: 192
+n_heads: 6
+n_layers: 4
+ff_mult: 4
+dropout: 0.0
+
+coord_dim: 1
+value_dim: 1
+role_vocab_size: 8
+max_patch_positions: 256
+use_stride_embedding: true
+
+heads:
+  proj_hidden_dim: 384
+  episode_prototypes: 512
+  operator_prototypes: 512
+  patch_prototypes: 512

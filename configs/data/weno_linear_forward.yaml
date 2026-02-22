@@ -1,0 +1,20 @@
+# Real dataset on cluster scratch (forward only for Phase 1)
+root: ${oc.env:ICON_WENO_LINEAR_ROOT,/scratch/e1583532/data/data_weno_linear}
+train_glob: ${data.root}/train*forward*.h5
+valid_glob: ${data.root}/valid*forward*.h5
+forward_only: true
+
+kfeat: x
+batch_size: 4
+valid_batch_size: 2
+num_workers: 0
+pin_memory: false
+
+demo_num: 5
+quest_num: 1
+
+operator_group_sampling:
+  enabled: true
+  group_by: eqn_id
+  records_per_operator: 2
+  shuffle: true

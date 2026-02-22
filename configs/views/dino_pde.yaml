@@ -1,0 +1,7 @@
+global_views: 2
+local_views: 2
+local_x_points: 32
+
+global_noise_std: 0.01
+local_noise_std: 0.01
+noise_apply_prob: 1.0

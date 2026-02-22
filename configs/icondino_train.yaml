@@ -1,0 +1,19 @@
+defaults:
+  - data: weno_linear_forward
+  - patch: x_window8
+  - views: dino_pde
+  - model: patch_transformer_small
+  - loss: joint_default
+  - optim: adamw
+  - train: runtime
+  - _self_
+
+experiment:
+  name: icondino_forward_weno_linear
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  job:
+    chdir: false

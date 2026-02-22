@@ -1,10 +1,12 @@
-#PBS -N icondino-eval
-#PBS -q gpu
-#PBS -l select=1:ncpus=4:ngpus=1:mem=32gb
-#PBS -l walltime=04:00:00
+#!/bin/bash
+#PBS -P CFP01-SF-009
 #PBS -j oe
+#PBS -k oed
+#PBS -N icondino-eval
+#PBS -l select=1:ngpus=1:ncpus=4:mem=32gb
+#PBS -l walltime=04:00:00
 
 set -euo pipefail
 cd "$PBS_O_WORKDIR"
 source scripts/pbs/env.pbs.sh
-python3 -m icondino.eval.run_eval --config configs/exp/icon_dinov2_small.yaml --checkpoint <path-to-ckpt>
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.eval.run_eval "$@"

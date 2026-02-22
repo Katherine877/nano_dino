@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-import math
-from typing import Sequence
+import torch
 
 
-def l2_error(pred: Sequence[float], target: Sequence[float]) -> float:
-    if len(pred) != len(target):
-        raise ValueError("pred and target must have the same length")
-    num = sum((p - t) ** 2 for p, t in zip(pred, target))
-    den = sum((t) ** 2 for t in target)
-    if den == 0:
-        return math.sqrt(num)
-    return math.sqrt(num / den)
+def rmse(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+    if mask is not None:
+        pred = pred[mask]
+        target = target[mask]
+    if pred.numel() == 0:
+        return torch.zeros((), device=pred.device)
+    return torch.sqrt(torch.mean((pred - target) ** 2))

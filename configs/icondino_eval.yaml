@@ -1,0 +1,26 @@
+defaults:
+  - data: weno_linear_forward
+  - patch: x_window8
+  - views: dino_pde
+  - model: patch_transformer_small
+  - loss: joint_default
+  - train: runtime
+  - _self_
+
+experiment:
+  name: icondino_forward_weno_linear_eval
+
+# eval-specific settings (Hydra overrides supported)
+eval:
+  seed: 42
+  batch_size: 8
+  checkpoint_path: ${oc.env:ICON_CKPT_ROOT,./checkpoints}/icondino/step_0000002.pt
+  demo_num_max: ${data.demo_num}
+  sample_demo_num: ${data.demo_num}
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  job:
+    chdir: false

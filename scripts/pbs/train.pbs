@@ -1,10 +1,12 @@
-#PBS -N icondino-train
-#PBS -q gpu
-#PBS -l select=1:ncpus=8:ngpus=1:mem=64gb
-#PBS -l walltime=24:00:00
+#!/bin/bash
+#PBS -P CFP01-SF-009
 #PBS -j oe
+#PBS -k oed
+#PBS -N icondino-train
+#PBS -l select=1:ngpus=1:ncpus=8:mem=64gb
+#PBS -l walltime=24:00:00
 
 set -euo pipefail
 cd "$PBS_O_WORKDIR"
 source scripts/pbs/env.pbs.sh
-python3 -m icondino.train.train --config configs/exp/icon_dinov2_small.yaml
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.train.train "$@"

@@ -1,0 +1,10 @@
+seed: 42
+device: auto
+max_steps: 2
+log_every: 1
+run_valid_smoke: true
+teacher_momentum: 0.996
+grad_clip_norm: 1.0
+save_every_steps: 0
+save_final_checkpoint: true
+checkpoint_dir: ${oc.env:ICON_CKPT_ROOT,./checkpoints}/icondino

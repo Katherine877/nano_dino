@@ -1,0 +1,14 @@
+# Joint training by default (can disable supervised term for ablations)
+use_icon_supervised: true
+
+episode_dino_weight: 1.0
+operator_dino_weight: 0.25
+patch_ibot_weight: 1.0
+icon_sup_weight: 1.0
+
+teacher_temp: 0.04
+student_temp: 0.1
+center_momentum: 0.9
+
+patch_mask_ratio_min_max: [0.2, 0.4]
+patch_mask_sample_probability: 1.0

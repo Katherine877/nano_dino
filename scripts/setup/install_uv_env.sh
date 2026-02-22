@@ -15,16 +15,17 @@ echo "uv cache dir: $(uv cache dir)"
 echo "uv python dir: $(uv python dir 2>/dev/null || echo '<unknown>')"
 
 if [ ! -d .venv ]; then
-  uv venv
+  uv_python="${UV_PYTHON_VERSION:-3.11.4}"
+  uv venv --python "$uv_python"
   echo "Created .venv"
 else
-  echo ".venv already exists (skip recreate)"
+  echo ".venv already exists (skip recreate): $(.venv/bin/python -V 2>/dev/null || echo 'unknown python')"
 fi
 
 if [ "${UV_INSTALL_EDITABLES:-0}" = "1" ]; then
-  uv pip install -e .[train,dev]
+  uv pip install --python .venv/bin/python -e .[train,dev]
   if [ "${UV_INSTALL_DINOV2_EDITABLE:-0}" = "1" ]; then
-    uv pip install -e third_party/dinov2
+    uv pip install --python .venv/bin/python -e third_party/dinov2
   fi
   echo "Editable installs completed."
 else

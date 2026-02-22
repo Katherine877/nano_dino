@@ -1,0 +1,15 @@
+#!/bin/bash
+#PBS -P CFP01-SF-009
+#PBS -j oe
+#PBS -k oed
+#PBS -N icondino-train-eval
+#PBS -l select=1:ngpus=1:ncpus=8:mem=64gb
+#PBS -l walltime=24:00:00
+
+set -euo pipefail
+cd "$PBS_O_WORKDIR"
+source scripts/pbs/env.pbs.sh
+
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.train.train "$@"
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.eval.run_eval \
+  eval.checkpoint_path="${ICON_CKPT_ROOT:-$PBS_O_WORKDIR/checkpoints}/icondino/latest.pt" "$@"
