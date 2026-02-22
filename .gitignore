@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Environments
+.venv/
+venv/
+.env
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Logs
+*.log
+
+# Runtime symlinks / heavy runtime paths (created locally via setup script)
+/data
+/checkpoints
+/outputs
+
+notebooks/*.ipynb
+!notebooks/.gitkeep
+
+# Large datasets / generated files
+*.h5
+*.ckpt
+*.pt
+*.pth

@@ -1,0 +1,12 @@
+backbone:
+  family: vit
+  variant: small
+  embed_dim: 384
+  depth: 12
+  num_heads: 6
+head:
+  hidden_dim: 512
+  out_dim: 1
+meta_arch:
+  teacher_student: true
+  ema_momentum: 0.996

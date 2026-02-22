@@ -1,0 +1,17 @@
+seed: 42
+device: auto
+steps: 1000
+log_every: 50
+eval_every: 200
+save_every: 500
+lr: 1.0e-4
+weight_decay: 0.05
+amp: true
+grad_clip_norm: 1.0
+distill:
+  enabled: false
+  teacher_temp: 0.04
+  student_temp: 0.1
+loss:
+  supervised_weight: 1.0
+  distill_weight: 0.0

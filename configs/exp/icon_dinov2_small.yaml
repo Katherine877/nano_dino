@@ -1,0 +1,15 @@
+experiment:
+  name: icon_dinov2_small
+  output_dir: "${env:ICON_OUTPUT_ROOT,./outputs}/icon_dinov2_small"
+
+paths:
+  data_root: "${env:ICON_DATA_ROOT,./data}"
+  ckpt_root: "${env:ICON_CKPT_ROOT,./checkpoints}"
+
+includes:
+  data: configs/data/icon_weno.yaml
+  model: configs/model/vit_small.yaml
+  train: configs/train/dino_defaults.yaml
+
+runtime:
+  dry_run: true

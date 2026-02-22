@@ -1,0 +1,9 @@
+name: icon_weno
+format: hdf5
+train_glob: "${env:ICON_DATA_ROOT,./data}/raw/train*.h5"
+valid_glob: "${env:ICON_DATA_ROOT,./data}/raw/valid*.h5"
+kfeat: x
+batch_size: 16
+num_workers: 4
+demo_num: 5
+sample_mode: dummy  # dummy | hdf5
