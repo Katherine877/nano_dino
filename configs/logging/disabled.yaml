@@ -1,0 +1,11 @@
+enabled: false
+project: nano_dino
+entity: null
+run_name: null
+group: ${experiment.name}
+job_type: null
+tags: []
+notes: null
+mode: online
+dir: ${oc.env:ICON_OUTPUT_ROOT,./outputs}/wandb
+

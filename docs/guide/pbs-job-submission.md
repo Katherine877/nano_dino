@@ -28,6 +28,7 @@ Make sure the repo has a working `.venv` and the runtime directories are linked 
 From repo root:
 
 ```bash
+export WANDB_API_KEY=...
 qsub scripts/pbs/train.pbs
 ```
 
@@ -45,6 +46,7 @@ Expected behavior:
 ## 2. Submit an Evaluation Job
 
 ```bash
+export WANDB_API_KEY=...
 qsub scripts/pbs/eval.pbs
 ```
 
@@ -53,6 +55,7 @@ This uses the eval entrypoint in `src/icondino/eval/run_eval.py`.
 ## 3. Submit a Train+Eval Job
 
 ```bash
+export WANDB_API_KEY=...
 qsub scripts/pbs/train_eval.pbs
 ```
 

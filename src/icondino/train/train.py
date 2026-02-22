@@ -10,6 +10,7 @@ import torch
 from omegaconf import DictConfig, OmegaConf
 
 from icondino.train.build import build_dataloaders, build_model, build_optimizer
+from icondino.utils.wandb_utils import init_wandb_if_enabled, wandb_finish, wandb_log
 
 
 def set_seed(seed: int) -> None:
@@ -66,60 +67,66 @@ def main(cfg: DictConfig) -> None:
     set_seed(int(cfg.train.seed))
     device = choose_device(cfg)
     print(f"[train] device={device}")
+    wandb_run = init_wandb_if_enabled(cfg, default_job_type="train")
 
-    train_loader, valid_loader = build_dataloaders(cfg)
-    print(f"[train] train batches/epoch ~= {len(train_loader)}")
-    print(f"[train] valid batches = {len(valid_loader)}")
+    try:
+        train_loader, valid_loader = build_dataloaders(cfg)
+        print(f"[train] train batches/epoch ~= {len(train_loader)}")
+        print(f"[train] valid batches = {len(valid_loader)}")
 
-    model = build_model(cfg).to(device)
-    optimizer = build_optimizer(model, cfg)
+        model = build_model(cfg).to(device)
+        optimizer = build_optimizer(model, cfg)
 
-    max_steps = int(cfg.train.max_steps)
-    grad_clip = float(cfg.train.grad_clip_norm)
-    ema_momentum = float(cfg.train.teacher_momentum)
-    log_every = int(cfg.train.log_every)
-    run_valid_smoke = bool(cfg.train.run_valid_smoke)
-    save_every = int(cfg.train.save_every_steps)
-    save_final = bool(cfg.train.save_final_checkpoint)
+        max_steps = int(cfg.train.max_steps)
+        grad_clip = float(cfg.train.grad_clip_norm)
+        ema_momentum = float(cfg.train.teacher_momentum)
+        log_every = int(cfg.train.log_every)
+        run_valid_smoke = bool(cfg.train.run_valid_smoke)
+        save_every = int(cfg.train.save_every_steps)
+        save_final = bool(cfg.train.save_final_checkpoint)
 
-    train_iter = infinite_loader(train_loader)
-    model.train()
+        train_iter = infinite_loader(train_loader)
+        model.train()
 
-    for step in range(1, max_steps + 1):
-        batch = next(train_iter)
-        batch = move_to_device(batch, device)
-
-        optimizer.zero_grad(set_to_none=True)
-        total_loss, loss_dict = model.compute_losses(batch)
-        total_loss.backward()
-        if grad_clip > 0:
-            torch.nn.utils.clip_grad_norm_(model.student.parameters(), grad_clip)
-        optimizer.step()
-        model.update_teacher(ema_momentum)
-
-        if step % log_every == 0 or step == 1 or step == max_steps:
-            metrics = {k: float(v.detach().cpu().item()) for k, v in loss_dict.items()}
-            metrics["total_loss"] = float(total_loss.detach().cpu().item())
-            msg = " ".join([f"{k}={v:.6f}" for k, v in metrics.items()])
-            print(f"[train] step={step} {msg}")
-        if save_every > 0 and step % save_every == 0:
-            path = save_checkpoint(model, optimizer, cfg, step)
-            print(f"[train] checkpoint saved: {path}")
-
-    if save_final:
-        path = save_checkpoint(model, optimizer, cfg, max_steps)
-        print(f"[train] final checkpoint saved: {path}")
-
-    if run_valid_smoke:
-        model.eval()
-        with torch.no_grad():
-            batch = next(iter(valid_loader))
+        for step in range(1, max_steps + 1):
+            batch = next(train_iter)
             batch = move_to_device(batch, device)
+
+            optimizer.zero_grad(set_to_none=True)
             total_loss, loss_dict = model.compute_losses(batch)
-            metrics = {k: float(v.detach().cpu().item()) for k, v in loss_dict.items()}
-            metrics["total_loss"] = float(total_loss.detach().cpu().item())
-            msg = " ".join([f"{k}={v:.6f}" for k, v in metrics.items()])
-            print(f"[valid-smoke] {msg}")
+            total_loss.backward()
+            if grad_clip > 0:
+                torch.nn.utils.clip_grad_norm_(model.student.parameters(), grad_clip)
+            optimizer.step()
+            model.update_teacher(ema_momentum)
+
+            if step % log_every == 0 or step == 1 or step == max_steps:
+                metrics = {k: float(v.detach().cpu().item()) for k, v in loss_dict.items()}
+                metrics["total_loss"] = float(total_loss.detach().cpu().item())
+                msg = " ".join([f"{k}={v:.6f}" for k, v in metrics.items()])
+                print(f"[train] step={step} {msg}")
+                wandb_log(wandb_run, {f"train/{k}": v for k, v in metrics.items()}, step=step)
+            if save_every > 0 and step % save_every == 0:
+                path = save_checkpoint(model, optimizer, cfg, step)
+                print(f"[train] checkpoint saved: {path}")
+
+        if save_final:
+            path = save_checkpoint(model, optimizer, cfg, max_steps)
+            print(f"[train] final checkpoint saved: {path}")
+
+        if run_valid_smoke:
+            model.eval()
+            with torch.no_grad():
+                batch = next(iter(valid_loader))
+                batch = move_to_device(batch, device)
+                total_loss, loss_dict = model.compute_losses(batch)
+                metrics = {k: float(v.detach().cpu().item()) for k, v in loss_dict.items()}
+                metrics["total_loss"] = float(total_loss.detach().cpu().item())
+                msg = " ".join([f"{k}={v:.6f}" for k, v in metrics.items()])
+                print(f"[valid-smoke] {msg}")
+                wandb_log(wandb_run, {f"valid_smoke/{k}": v for k, v in metrics.items()}, step=max_steps)
+    finally:
+        wandb_finish(wandb_run)
 
 
 if __name__ == "__main__":

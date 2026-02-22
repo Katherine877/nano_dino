@@ -1,0 +1,119 @@
+Direct write is requested for job: 181790.hopper-m-02, but the destination is not usecp-able from hopper-14.cm.cluster
+/nfs/home/svu/e1583532/nano_dino/.venv/lib/python3.11/site-packages/torch/nn/modules/transformer.py:379: UserWarning: enable_nested_tensor is True, but self.use_nested_tensor is False because encoder_layer.norm_first was True
+  warnings.warn(
+/nfs/home/svu/e1583532/nano_dino/src/icondino/eval/run_eval.py:109: FutureWarning: You are using `torch.load` with `weights_only=False` (the current default value), which uses the default pickle module implicitly. It is possible to construct malicious pickle data which will execute arbitrary code during unpickling (See https://github.com/pytorch/pytorch/blob/main/SECURITY.md#untrusted-models for more details). In a future release, the default value for `weights_only` will be flipped to `True`. This limits the functions that could be executed during unpickling. Arbitrary objects will no longer be allowed to be loaded via this mode unless they are explicitly allowlisted by the user via `torch.serialization.add_safe_globals`. We recommend you start setting `weights_only=True` for any use case where you don't have full control of the loaded file. Please open an issue on GitHub for any issues related to this experimental feature.
+  payload = torch.load(ckpt_path, map_location=device)
+data:
+  root: ${oc.env:ICON_WENO_LINEAR_ROOT,/scratch/e1583532/data/data_weno_linear}
+  train_glob: ${data.root}/train*forward*.h5
+  valid_glob: ${data.root}/valid*forward*.h5
+  forward_only: true
+  kfeat: x
+  batch_size: 4
+  valid_batch_size: 2
+  num_workers: 0
+  pin_memory: false
+  demo_num: 5
+  quest_num: 1
+  operator_group_sampling:
+    enabled: true
+    group_by: eqn_id
+    records_per_operator: 2
+    shuffle: true
+patch:
+  window_size: 8
+  window_stride: 8
+views:
+  global_views: 2
+  local_views: 2
+  local_x_points: 32
+  global_noise_std: 0.01
+  local_noise_std: 0.01
+  noise_apply_prob: 1.0
+model:
+  hierarchy_mode: shared_token_dual_heads
+  d_model: 192
+  n_heads: 6
+  n_layers: 4
+  ff_mult: 4
+  dropout: 0.0
+  coord_dim: 1
+  value_dim: 1
+  role_vocab_size: 8
+  max_patch_positions: 256
+  use_stride_embedding: true
+  heads:
+    proj_hidden_dim: 384
+    episode_prototypes: 512
+    operator_prototypes: 512
+    patch_prototypes: 512
+loss:
+  use_icon_supervised: true
+  episode_dino_weight: 1.0
+  operator_dino_weight: 0.25
+  patch_ibot_weight: 1.0
+  icon_sup_weight: 1.0
+  teacher_temp: 0.04
+  student_temp: 0.1
+  center_momentum: 0.9
+  patch_mask_ratio_min_max:
+  - 0.2
+  - 0.4
+  patch_mask_sample_probability: 1.0
+train:
+  seed: 42
+  device: auto
+  max_steps: 2
+  log_every: 1
+  run_valid_smoke: true
+  teacher_momentum: 0.996
+  grad_clip_norm: 1.0
+  save_every_steps: 0
+  save_final_checkpoint: true
+  checkpoint_dir: ${oc.env:ICON_CKPT_ROOT,./checkpoints}/icondino
+experiment:
+  name: icondino_forward_weno_linear_eval
+eval:
+  seed: 42
+  batch_size: 16
+  checkpoint_path: /scratch/e1583532/nano_dino/checkpoints/icondino/latest.pt
+  demo_num_max: ${data.demo_num}
+  sample_demo_num: ${data.demo_num}
+
+[eval] device=cuda
+[eval] loaded checkpoint: /scratch/e1583532/nano_dino/checkpoints/icondino/latest.pt
+[eval] demo_num=0 valid_error_rmse=0.588954
+[eval] demo_num=1 valid_error_rmse=0.575978
+[eval] demo_num=2 valid_error_rmse=0.570694
+[eval] demo_num=3 valid_error_rmse=0.570173
+[eval] demo_num=4 valid_error_rmse=0.568163
+[eval] demo_num=5 valid_error_rmse=0.567988
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+			Resource Usage on 2026-02-22 19:01:11.694716:
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+	JobId: 181790.hopper-m-02
+	Project: CFP01-SF-009
+	Exit Status: 0
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+	NCPUs: Requested(12), Used(12)
+	CPU Time Used: 00:00:24
+	Memory: Requested(225gb), Used(742356kb)
+	Vmem Used: 18743692kb
+	Walltime: Requested(04:00:00), Used(00:00:25)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+	Execution Nodes Used: (hopper-14:ngpus=1:ncpus=12:mem=235929600kb)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+	GPU Duration: 35.48secs
+	GPU Power Consumed: 103.69W
+	GPU Max GPU Memory Used: 856.0MB
+	Memory Throughput Rate (Average): hopper-14:(gpu0:0%)
+	Memory Throughput Rate (Max): hopper-14:(gpu0:0%)
+	Memory Throughput Rate (Min): hopper-14:(gpu0:0%)
+	GPU SM Utilization (Average): hopper-14:(gpu0:0%)
+	GPU SM Utilization (Max): hopper-14:(gpu0:2%)
+	GPU SM Utilization (Min): hopper-14:(gpu0:0%)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Warning: All GPUs have a percentage of 0 utilisation.
+GPU application profile: Idle
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+

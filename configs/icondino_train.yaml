@@ -4,6 +4,7 @@ defaults:
   - views: dino_pde
   - model: patch_transformer_small
   - loss: joint_default
+  - logging: wandb
   - optim: adamw
   - train: runtime
   - _self_

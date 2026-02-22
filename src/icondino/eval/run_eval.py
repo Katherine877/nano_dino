@@ -13,6 +13,7 @@ from icondino.data.datasets.icon_prompts import IconPromptDataset
 from icondino.eval.icon_metrics import rmse
 from icondino.models.meta_arch import IconMetaArch
 from icondino.train.train import choose_device, move_to_device, set_seed
+from icondino.utils.wandb_utils import init_wandb_if_enabled, wandb_finish, wandb_log
 
 
 def build_eval_loader(cfg: DictConfig, demo_num: int):
@@ -100,23 +101,38 @@ def main(cfg: DictConfig) -> None:
     set_seed(int(cfg.eval.seed))
     device = choose_device(cfg)
     print(f"[eval] device={device}")
-
-    model = IconMetaArch(cfg).to(device)
-
     ckpt_path = Path(str(cfg.eval.checkpoint_path))
-    if not ckpt_path.exists():
-        raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
-    payload = torch.load(ckpt_path, map_location=device)
-    model.student.load_state_dict(payload["student"])
-    if "teacher" in payload:
-        model.teacher.load_state_dict(payload["teacher"])
-    print(f"[eval] loaded checkpoint: {ckpt_path}")
+    wandb_run = init_wandb_if_enabled(cfg, default_job_type="eval", run_name_suffix=ckpt_path.stem)
 
-    max_demo = int(cfg.eval.demo_num_max)
-    for demos in range(max_demo + 1):
-        loader = build_eval_loader(cfg, demo_num=demos)
-        err = evaluate_demo_num(model, loader, device)
-        print(f"[eval] demo_num={demos} valid_error_rmse={err:.6f}")
+    try:
+        model = IconMetaArch(cfg).to(device)
+
+        if not ckpt_path.exists():
+            raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
+        payload = torch.load(ckpt_path, map_location=device)
+        model.student.load_state_dict(payload["student"])
+        if "teacher" in payload:
+            model.teacher.load_state_dict(payload["teacher"])
+        print(f"[eval] loaded checkpoint: {ckpt_path}")
+
+        max_demo = int(cfg.eval.demo_num_max)
+        results: dict[int, float] = {}
+        for demos in range(max_demo + 1):
+            loader = build_eval_loader(cfg, demo_num=demos)
+            err = evaluate_demo_num(model, loader, device)
+            results[demos] = err
+            print(f"[eval] demo_num={demos} valid_error_rmse={err:.6f}")
+            wandb_log(wandb_run, {"eval/valid_error_rmse": err, "eval/demo_num": demos}, step=demos)
+
+        if results:
+            summary = {
+                "eval/rmse_demo0": results.get(0, float("nan")),
+                f"eval/rmse_demo{max_demo}": results.get(max_demo, float("nan")),
+                "eval/rmse_best": min(results.values()),
+            }
+            wandb_log(wandb_run, summary)
+    finally:
+        wandb_finish(wandb_run)
 
 
 if __name__ == "__main__":
