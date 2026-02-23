@@ -33,9 +33,13 @@
 当前实现是 joint training（默认开启监督项）：
 
 - `episode_dino_loss`
+  - `8.444027`
 - `operator_dino_loss`（可用时）
+  - `8.433673`
 - `patch_ibot_loss`
+  - `8.228252`
 - `icon_sup_loss`
+  - `0.947227`
 
 默认训练稳定化策略（当前默认配置，除非你显式 override）：
 

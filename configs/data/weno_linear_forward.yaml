@@ -5,8 +5,9 @@ valid_glob: ${data.root}/valid*forward*.h5
 forward_only: true
 
 kfeat: x
-# H200 probe (2026-02-22, small queue): x_window8 + current defaults passes at 3072, OOM at 4096.
-batch_size: 3072
+# H200 probe (2026-02-22, small queue): x_window8 + current defaults passed at 3072, OOM at 4096.
+# Real run (rec-bigA, 2026-02-23) OOMed at 3072 due to low headroom, so keep a safer default.
+batch_size: 2048
 # Keep valid-smoke smaller than train batch for safer CPU memory usage.
 valid_batch_size: 1024
 num_workers: 8
