@@ -77,7 +77,7 @@ class IconMetaArch(nn.Module):
         metrics["total_loss"] = float(total_loss.detach().cpu().item())
         return metrics
 
-    def compute_losses(self, batch: dict[str, Any], teacher_temp: float | None = None):
+    def compute_losses(self, batch: dict[str, Any], teacher_temp: float | None = None, return_aux: bool = False):
         t_temp = float(self.teacher_temp if teacher_temp is None else teacher_temp)
         stride_vals = batch["metadata"]["data_time_stride"]
 
@@ -126,8 +126,14 @@ class IconMetaArch(nn.Module):
         losses["patch_ibot_loss"] = patch_ibot
         total = total + self.loss_weights.patch_ibot * patch_ibot
 
+        aux: dict[str, torch.Tensor] = {}
         if self.use_icon_supervised and self.loss_weights.icon_sup > 0:
-            icon_sup = self._icon_supervised_loss(student_global_out.quest_patch_pred, batch["student_global"])
+            icon_sup, icon_sup_per_sample = self._icon_supervised_loss(
+                student_global_out.quest_patch_pred,
+                batch["student_global"],
+                return_per_sample=True,
+            )
+            aux["icon_sup_loss_per_sample"] = icon_sup_per_sample
         else:
             icon_sup = torch.zeros((), device=total.device)
         losses["icon_sup_loss"] = icon_sup
@@ -142,6 +148,8 @@ class IconMetaArch(nn.Module):
                 if torch.any(eligible_mask):
                     update_center_ema(self.patch_center, teacher_out.patch_logits[eligible_mask], self.center_momentum)
 
+        if return_aux:
+            return total, losses, aux
         return total, losses
 
     def _teacher_probs(self, teacher_logits: torch.Tensor, center: torch.Tensor, teacher_temp: float) -> torch.Tensor:
@@ -245,7 +253,12 @@ class IconMetaArch(nn.Module):
         ce = cross_entropy_from_probs(teacher_probs[ibot_mask], student_logp[ibot_mask])
         return ce.mean()
 
-    def _icon_supervised_loss(self, quest_patch_pred: torch.Tensor, student_global_batch: dict[str, torch.Tensor]) -> torch.Tensor:
+    def _icon_supervised_loss(
+        self,
+        quest_patch_pred: torch.Tensor,
+        student_global_batch: dict[str, torch.Tensor],
+        return_per_sample: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         # Supervise on global view 0 (global views share same supervision layout/targets)
         pred = quest_patch_pred[:, 0]  # [B, N, W, 1]
         target = student_global_batch["target_values"][:, 0]
@@ -253,9 +266,19 @@ class IconMetaArch(nn.Module):
         point_valid_mask = student_global_batch["point_valid_mask"][:, 0]  # [B, N, W]
         mask = supervise_mask.unsqueeze(-1).unsqueeze(-1) & point_valid_mask.unsqueeze(-1)
         if not torch.any(mask):
-            return torch.zeros((), device=pred.device)
-        diff = pred[mask] - target[mask]
-        return torch.mean(diff * diff)
+            zero = torch.zeros((), device=pred.device)
+            if return_per_sample:
+                return zero, torch.zeros((pred.shape[0],), device=pred.device)
+            return zero
+        diff2 = (pred - target) ** 2
+        mask_f = mask.float()
+        per_sample_num = (diff2 * mask_f).sum(dim=(1, 2, 3))
+        per_sample_den = mask_f.sum(dim=(1, 2, 3)).clamp_min(1.0)
+        per_sample = per_sample_num / per_sample_den
+        total_loss = per_sample_num.sum() / mask_f.sum()
+        if return_per_sample:
+            return total_loss, per_sample
+        return total_loss
 
 
 def to_plain_dict(cfg_obj: Any) -> dict[str, Any]:

@@ -18,6 +18,9 @@ eval:
   checkpoint_path: ${oc.env:ICON_CKPT_ROOT,./checkpoints}/icondino/step_0000002.pt
   demo_num_max: ${data.demo_num}
   sample_demo_num: ${data.demo_num}
+  protocol: icon_tutorial_aligned
+  fix_sampling_across_demo_sweep: true
+  compute_zero_baseline: true
 
 hydra:
   run:

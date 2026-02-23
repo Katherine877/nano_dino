@@ -79,6 +79,8 @@ class IconBatchCollator:
             "equation": [inst["metadata"]["equation"] for inst in batch],
             "eqn_id": torch.tensor([inst["metadata"]["eqn_id"] for inst in batch], dtype=torch.long),
             "sid": torch.tensor([inst["metadata"]["sid"] for inst in batch], dtype=torch.long),
+            "source_id": torch.tensor([int(inst["metadata"].get("source_id", 0)) for inst in batch], dtype=torch.long),
+            "source_name": [str(inst["metadata"].get("source_name", "default")) for inst in batch],
             "data_time_stride": torch.tensor(
                 [inst["metadata"]["data_time_stride"] for inst in batch], dtype=torch.float32
             ),
@@ -86,9 +88,13 @@ class IconBatchCollator:
                 [torch.from_numpy(np.asarray(inst["metadata"]["param"], dtype=np.float32)) for inst in batch], dim=0
             ),
             "group_key_param": [
-                "|".join(f"{float(v):+.8f}" for v in np.asarray(inst["metadata"]["param"]).tolist()) for inst in batch
+                f"{str(inst['metadata'].get('source_name', 'default'))}|"
+                + "|".join(f"{float(v):+.8f}" for v in np.asarray(inst["metadata"]["param"]).tolist())
+                for inst in batch
             ],
-            "group_key_eqn": [f"eid{inst['metadata']['eqn_id']}" for inst in batch],
+            "group_key_eqn": [
+                f"{str(inst['metadata'].get('source_name', 'default'))}|eid{inst['metadata']['eqn_id']}" for inst in batch
+            ],
         }
 
         return {

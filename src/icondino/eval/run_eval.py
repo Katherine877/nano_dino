@@ -9,7 +9,8 @@ import torch
 from omegaconf import DictConfig, OmegaConf
 
 from icondino.data.collate import IconBatchCollator
-from icondino.data.datasets.icon_prompts import IconOperatorPromptDataset, IconPromptDataset
+from icondino.data.datasets.icon_prompts import IconOperatorPromptDataset, IconPromptDataset, MultiSourceRecordDataset
+from icondino.data.transforms.icon_views import ROLE_IDS
 from icondino.eval.icon_metrics import rmse
 from icondino.models.meta_arch import IconMetaArch
 from icondino.train.train import choose_device, move_to_device, set_seed
@@ -21,7 +22,9 @@ def build_eval_loader(cfg: DictConfig, demo_num: int):
 
     data_cfg = OmegaConf.create(OmegaConf.to_container(cfg.data, resolve=True))
     data_cfg.demo_num = demo_num
-    if str(data_cfg.get("instance_level", "record")) in {"operator", "operator_image"}:
+    if bool(cfg.eval.get("fix_sampling_across_demo_sweep", True)):
+        data_cfg.sample_demo_num = int(cfg.eval.sample_demo_num)
+    elif str(data_cfg.get("instance_level", "record")) in {"operator", "operator_image"}:
         data_cfg.sample_demo_num = demo_num
     else:
         data_cfg.sample_demo_num = int(cfg.eval.sample_demo_num)
@@ -33,7 +36,9 @@ def build_eval_loader(cfg: DictConfig, demo_num: int):
     views_cfg.noise_apply_prob = 0.0
 
     instance_level = str(data_cfg.get("instance_level", "record"))
-    if instance_level == "record":
+    if bool(data_cfg.get("multi_source", {}).get("enabled", False)):
+        dataset = MultiSourceRecordDataset(split="valid", cfg=data_cfg, patch_cfg=cfg.patch, views_cfg=views_cfg)
+    elif instance_level == "record":
         dataset = IconPromptDataset(split="valid", cfg=data_cfg, patch_cfg=cfg.patch, views_cfg=views_cfg)
     elif instance_level in {"operator", "operator_image"}:
         dataset = IconOperatorPromptDataset(split="valid", cfg=data_cfg, patch_cfg=cfg.patch, views_cfg=views_cfg)
@@ -54,6 +59,38 @@ def build_eval_loader(cfg: DictConfig, demo_num: int):
         collate_fn=collator,
     )
     return loader
+
+
+def _slice_view_batch_demo_prefix(view_batch: dict[str, torch.Tensor], demo_num: int) -> dict[str, torch.Tensor]:
+    """Mimic icon-tutorial's `get_n_demos(demos)` on patch-token batches.
+
+    Keep all non-demo tokens, and keep only demo tokens whose slot_id < demo_num.
+    """
+    role_ids = view_batch["role_ids"]  # [B, V, N]
+    slot_ids = view_batch["slot_ids"]  # [B, V, N]
+    demo_roles = (role_ids == ROLE_IDS["demo_cond"]) | (role_ids == ROLE_IDS["demo_qoi"])
+    keep = (~demo_roles) | (slot_ids < int(demo_num))
+
+    bsz, n_views, n_tokens = keep.shape
+    counts = keep.sum(dim=2)
+    if not torch.all(counts == counts[:, :1]):
+        raise RuntimeError("Inconsistent kept-token counts across views for demo slicing")
+    if not torch.all(counts == counts[:1, :]):
+        raise RuntimeError("Inconsistent kept-token counts across batch for demo slicing")
+
+    out: dict[str, torch.Tensor] = {}
+    for key, value in view_batch.items():
+        if not torch.is_tensor(value):
+            out[key] = value
+            continue
+        if value.ndim < 3 or value.shape[:3] != (bsz, n_views, n_tokens):
+            out[key] = value
+            continue
+        flat_keep = keep.reshape(bsz * n_views, n_tokens)
+        flat_value = value.reshape((bsz * n_views, n_tokens) + tuple(value.shape[3:]))
+        slices = [flat_value[i, flat_keep[i]] for i in range(flat_value.shape[0])]
+        out[key] = torch.stack(slices, dim=0).reshape((bsz, n_views, -1) + tuple(value.shape[3:]))
+    return out
 
 
 def _decode_quest_sequence_from_patches(pred_patch_values, view_batch):
@@ -104,6 +141,97 @@ def evaluate_demo_num(model: IconMetaArch, loader, device: torch.device) -> floa
     return float((sq_err_sum / n_points) ** 0.5)
 
 
+def evaluate_demo_sweep_icon_aligned(
+    model: IconMetaArch,
+    loader,
+    device: torch.device,
+    max_demo: int,
+    compute_zero_baseline: bool = True,
+) -> tuple[dict[int, float], dict[int, float], dict[str, dict[int, float]], dict[str, dict[int, float]]]:
+    """ICON-tutorial-like eval protocol:
+
+    - use one valid dataloader built at `sample_demo_num=max_demo`
+    - for each batch, sweep demo_num by slicing the same batch (same quest / same sampled pair)
+    - metric is RMSE over quest target values
+    """
+    model.eval()
+    sq_err_sum = {d: 0.0 for d in range(max_demo + 1)}
+    n_points = {d: 0 for d in range(max_demo + 1)}
+    zero_sq_err_sum = {d: 0.0 for d in range(max_demo + 1)}
+    zero_n_points = {d: 0 for d in range(max_demo + 1)}
+    per_source_sq_err_sum: dict[str, dict[int, float]] = {}
+    per_source_n_points: dict[str, dict[int, int]] = {}
+    per_source_zero_sq_err_sum: dict[str, dict[int, float]] = {}
+    per_source_zero_n_points: dict[str, dict[int, int]] = {}
+
+    with torch.no_grad():
+        for batch in loader:
+            batch = move_to_device(batch, device)
+            stride_vals = batch["metadata"]["data_time_stride"]
+            teacher_global_full = batch["teacher_global"]
+
+            for demos in range(max_demo + 1):
+                teacher_global = _slice_view_batch_demo_prefix(teacher_global_full, demo_num=demos)
+                out = model.student.forward_views(teacher_global, stride_values=stride_vals)
+                pred_patch_values = out.quest_patch_pred[:, 0]
+                teacher_global_view0 = {k: v[:, 0] if torch.is_tensor(v) else v for k, v in teacher_global.items()}
+                pred, target, point_mask = _decode_quest_sequence_from_patches(pred_patch_values, teacher_global_view0)
+                diff2 = (pred - target) ** 2
+                masked_diff2 = diff2[point_mask]
+                sq_err_sum[demos] += float(masked_diff2.sum().item())
+                n_points[demos] += int(masked_diff2.numel())
+
+                if compute_zero_baseline:
+                    zero_diff2 = (target**2)[point_mask]
+                    zero_sq_err_sum[demos] += float(zero_diff2.sum().item())
+                    zero_n_points[demos] += int(zero_diff2.numel())
+
+                source_names = [str(s) for s in batch["metadata"].get("source_name", ["default"] * pred.shape[0])]
+                for bi, src in enumerate(source_names):
+                    per_source_sq_err_sum.setdefault(src, {d: 0.0 for d in range(max_demo + 1)})
+                    per_source_n_points.setdefault(src, {d: 0 for d in range(max_demo + 1)})
+                    src_mask = point_mask[bi]
+                    src_diff2 = diff2[bi][src_mask]
+                    per_source_sq_err_sum[src][demos] += float(src_diff2.sum().item())
+                    per_source_n_points[src][demos] += int(src_diff2.numel())
+                    if compute_zero_baseline:
+                        per_source_zero_sq_err_sum.setdefault(src, {d: 0.0 for d in range(max_demo + 1)})
+                        per_source_zero_n_points.setdefault(src, {d: 0 for d in range(max_demo + 1)})
+                        src_zero = (target[bi] ** 2)[src_mask]
+                        per_source_zero_sq_err_sum[src][demos] += float(src_zero.sum().item())
+                        per_source_zero_n_points[src][demos] += int(src_zero.numel())
+
+    results = {
+        d: (float((sq_err_sum[d] / n_points[d]) ** 0.5) if n_points[d] > 0 else 0.0)
+        for d in range(max_demo + 1)
+    }
+    zero_results = {
+        d: (float((zero_sq_err_sum[d] / zero_n_points[d]) ** 0.5) if zero_n_points[d] > 0 else 0.0)
+        for d in range(max_demo + 1)
+    }
+    if not compute_zero_baseline:
+        zero_results = {}
+    per_source_results = {
+        src: {
+            d: (float((per_source_sq_err_sum[src][d] / per_source_n_points[src][d]) ** 0.5) if per_source_n_points[src][d] > 0 else 0.0)
+            for d in range(max_demo + 1)
+        }
+        for src in per_source_sq_err_sum
+    }
+    per_source_zero_results = {
+        src: {
+            d: (
+                float((per_source_zero_sq_err_sum[src][d] / per_source_zero_n_points[src][d]) ** 0.5)
+                if per_source_zero_n_points[src][d] > 0
+                else 0.0
+            )
+            for d in range(max_demo + 1)
+        }
+        for src in per_source_zero_sq_err_sum
+    }
+    return results, zero_results, per_source_results, per_source_zero_results
+
+
 @hydra.main(version_base=None, config_path="../../../configs", config_name="icondino_eval")
 def main(cfg: DictConfig) -> None:
     print(OmegaConf.to_yaml(cfg))
@@ -126,12 +254,39 @@ def main(cfg: DictConfig) -> None:
 
         max_demo = int(cfg.eval.demo_num_max)
         results: dict[int, float] = {}
-        for demos in range(max_demo + 1):
-            loader = build_eval_loader(cfg, demo_num=demos)
-            err = evaluate_demo_num(model, loader, device)
-            results[demos] = err
-            print(f"[eval] demo_num={demos} valid_error_rmse={err:.6f}")
-            wandb_log(wandb_run, {"eval/valid_error_rmse": err, "eval/demo_num": demos}, step=demos)
+        zero_baseline: dict[int, float] = {}
+        per_source_results: dict[str, dict[int, float]] = {}
+        per_source_zero_baseline: dict[str, dict[int, float]] = {}
+        protocol = str(cfg.eval.get("protocol", "icon_tutorial_aligned"))
+        if protocol == "icon_tutorial_aligned":
+            loader = build_eval_loader(cfg, demo_num=max_demo)
+            results, zero_baseline, per_source_results, per_source_zero_baseline = evaluate_demo_sweep_icon_aligned(
+                model=model,
+                loader=loader,
+                device=device,
+                max_demo=max_demo,
+                compute_zero_baseline=bool(cfg.eval.get("compute_zero_baseline", True)),
+            )
+            for demos in range(max_demo + 1):
+                err = results[demos]
+                print(f"[eval] demo_num={demos} valid_error_rmse={err:.6f}")
+                log_payload = {"eval/valid_error_rmse": err, "eval/demo_num": demos}
+                if demos in zero_baseline:
+                    log_payload["eval/zero_baseline_rmse"] = zero_baseline[demos]
+                for src, src_res in per_source_results.items():
+                    log_payload[f"eval/by_source/{src}/valid_error_rmse"] = src_res[demos]
+                    if src in per_source_zero_baseline:
+                        log_payload[f"eval/by_source/{src}/zero_baseline_rmse"] = per_source_zero_baseline[src][demos]
+                wandb_log(wandb_run, log_payload, step=demos)
+        elif protocol == "legacy_loader_per_demo":
+            for demos in range(max_demo + 1):
+                loader = build_eval_loader(cfg, demo_num=demos)
+                err = evaluate_demo_num(model, loader, device)
+                results[demos] = err
+                print(f"[eval] demo_num={demos} valid_error_rmse={err:.6f}")
+                wandb_log(wandb_run, {"eval/valid_error_rmse": err, "eval/demo_num": demos}, step=demos)
+        else:
+            raise ValueError(f"Unsupported eval.protocol={protocol}")
 
         if results:
             summary = {
@@ -139,6 +294,10 @@ def main(cfg: DictConfig) -> None:
                 f"eval/rmse_demo{max_demo}": results.get(max_demo, float("nan")),
                 "eval/rmse_best": min(results.values()),
             }
+            if zero_baseline:
+                summary["eval/zero_baseline_rmse"] = zero_baseline.get(max_demo, float("nan"))
+            for src, src_res in per_source_results.items():
+                summary[f"eval/by_source/{src}/rmse_demo{max_demo}"] = src_res.get(max_demo, float("nan"))
             wandb_log(wandb_run, summary)
     finally:
         wandb_finish(wandb_run)

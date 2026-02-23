@@ -1,0 +1,77 @@
+# Mixed forward-only record-mode training across three WENO datasets.
+# Default sampling uses curriculum:
+# - stage1: linear only
+# - stage2: linear + linear_5
+# - stage3: linear + linear_5 + cubic
+#
+# For train.max_steps=20000, the default curriculum milestones are:
+# - step 1      : linear=1.0
+# - step 8001   : linear=0.5, linear_5=0.5
+# - step 14001  : linear=1/3, linear_5=1/3, cubic=1/3
+# If you increase/decrease max_steps, these milestones scale automatically by start_frac.
+
+instance_level: record
+forward_only: true  # interface retained; can be set false later when mixing backward is enabled
+kfeat: x
+
+# Top-level globs are ignored when multi_source.enabled=true, but kept for compatibility / printing.
+root: /scratch/e1583532/data/data_weno_linear
+train_glob: ${data.root}/train*forward*.h5
+valid_glob: ${data.root}/valid*forward*.h5
+
+multi_source:
+  enabled: true
+  sources:
+    - name: linear
+      root: /scratch/e1583532/data/data_weno_linear
+      forward_only: true
+    - name: linear_5
+      root: /scratch/e1583532/data/data_weno_linear_5
+      forward_only: true
+    - name: cubic
+      root: /scratch/e1583532/data/data_weno_cubic
+      forward_only: true
+  sampling:
+    # Supported: uniform | weighted | curriculum
+    strategy: curriculum
+    weighted:
+      # Used when strategy=weighted (or runtime stage override switches curriculum -> weighted)
+      weights:
+        linear: 1.0
+        linear_5: 1.0
+        cubic: 1.0
+    curriculum:
+      # start_frac is relative to train.max_steps and converts to start_step in train.py
+      stages:
+        - name: linear_only
+          start_frac: 0.0
+          weights:
+            linear: 1.0
+            linear_5: 0.0
+            cubic: 0.0
+        - name: add_linear_5
+          start_frac: 0.4
+          weights:
+            linear: 1.0
+            linear_5: 1.0
+            cubic: 0.0
+        - name: add_cubic
+          start_frac: 0.7
+          weights:
+            linear: 1.0
+            linear_5: 1.0
+            cubic: 1.0
+
+batch_size: 2048
+valid_batch_size: 1024
+num_workers: 8
+pin_memory: true
+
+demo_num: 5
+quest_num: 1
+
+operator_group_sampling:
+  enabled: true
+  group_by: eqn_id
+  records_per_operator: 2
+  shuffle: true

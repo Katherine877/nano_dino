@@ -1,0 +1,41 @@
+#!/bin/bash
+#PBS -P CFP01-SF-009
+#PBS -j oe
+#PBS -k oed
+#PBS -N rec-mixA-cur
+#PBS -l select=1:ngpus=1:ncpus=12:mem=225gb
+#PBS -l walltime=48:00:00
+
+set -eo pipefail
+cd "$PBS_O_WORKDIR"
+source ~/.bashrc
+source scripts/pbs/env.pbs.sh
+set -u
+
+# Task:
+#   Formal mixed-dataset curriculum training (record mode + Option A x_window8 patch).
+#   Datasets (forward-only for now): linear, linear_5, cubic.
+#   Wandb is enabled by default via configs/icondino_train.yaml -> logging=wandb.
+#
+# Curriculum (default in configs/data/weno_mixed_forward_curriculum.yaml):
+#   stage1 start_frac=0.0  : linear=1.0, linear_5=0.0, cubic=0.0
+#   stage2 start_frac=0.4  : linear=0.5, linear_5=0.5, cubic=0.0
+#   stage3 start_frac=0.7  : linear=1/3, linear_5=1/3, cubic=1/3
+#
+# For train.max_steps=40000, train.py resolves milestones to approximately:
+#   step 1      : linear only
+#   step 16001  : add linear_5 (50/50)
+#   step 28001  : add cubic (1/3 each)
+# Expected source-equivalent steps (roughly):
+#   linear ~26000, linear_5 ~10000, cubic ~4000
+
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.train.train \
+  data=weno_mixed_forward_curriculum \
+  patch=x_window8 \
+  views=dino_pde \
+  experiment.name=record_optionA_mixed_curriculum \
+  logging.group=record_optionA_mixed_curriculum \
+  logging.run_name=record_optionA_mixed_curriculum_bs2048_steps40000 \
+  train.max_steps=40000 \
+  train.checkpoint_dir=/scratch/e1583532/nano_dino/checkpoints/record_optionA_mixed_curriculum_bs2048_steps40000 \
+  "$@"

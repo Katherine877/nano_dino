@@ -6,6 +6,8 @@ from typing import Any
 import glob
 import re
 from collections import defaultdict
+from bisect import bisect_right
+from copy import deepcopy
 
 import h5py
 import numpy as np
@@ -46,6 +48,8 @@ class IconPromptDataset(Dataset):
         self.kfeat = str(cfg.get("kfeat", "x"))
         if self.kfeat != "x":
             raise ValueError("Phase-1 implementation currently supports kfeat=x only")
+        self.source_name = str(cfg.get("source_name", "default"))
+        self.source_id = int(cfg.get("source_id", 0))
 
         self.index: list[RecordIndex] = []
         self.group_key_eqn_by_index: list[str] = []
@@ -128,6 +132,8 @@ class IconPromptDataset(Dataset):
                 "sid": meta["sid"],
                 "direction": meta["direction"],
                 "data_time_stride": meta["data_time_stride"],
+                "source_name": self.source_name,
+                "source_id": self.source_id,
                 "demo_num": self.demo_num,
                 "sample_demo_num": self.sample_demo_num,
                 "file_path": rec.file_path,
@@ -140,6 +146,80 @@ class IconPromptDataset(Dataset):
         if group_by == "eqn_id":
             return list(self.group_key_eqn_by_index)
         raise ValueError(f"Unsupported group_by={group_by}; supported: eqn_id")
+
+
+class MultiSourceRecordDataset(Dataset):
+    """Record-mode dataset wrapper over multiple roots with source-aware metadata."""
+
+    def __init__(self, split: str, cfg: dict[str, Any], patch_cfg: dict[str, Any], views_cfg: dict[str, Any]):
+        multi_cfg = dict(cfg.get("multi_source", {}))
+        if not bool(multi_cfg.get("enabled", False)):
+            raise ValueError("MultiSourceRecordDataset requires data.multi_source.enabled=true")
+        sources = list(multi_cfg.get("sources", []))
+        if not sources:
+            raise ValueError("data.multi_source.sources must be non-empty")
+        if str(cfg.get("instance_level", "record")) != "record":
+            raise ValueError("MultiSourceRecordDataset currently supports record mode only")
+
+        self.split = str(split)
+        self.source_names: list[str] = []
+        self.source_lengths: list[int] = []
+        self.datasets: list[IconPromptDataset] = []
+        self.offsets: list[int] = []
+
+        offset = 0
+        for source_id, src in enumerate(sources):
+            src_name = str(src["name"])
+            src_root = str(src["root"])
+            sub_cfg = deepcopy(dict(cfg))
+            sub_cfg["root"] = src_root
+            sub_cfg["train_glob"] = str(src.get("train_glob", f"{src_root}/train*forward*.h5"))
+            sub_cfg["valid_glob"] = str(src.get("valid_glob", f"{src_root}/valid*forward*.h5"))
+            sub_cfg["forward_only"] = bool(src.get("forward_only", cfg.get("forward_only", True)))
+            sub_cfg["source_name"] = src_name
+            sub_cfg["source_id"] = int(source_id)
+            sub_cfg.pop("multi_source", None)
+            ds = IconPromptDataset(split=self.split, cfg=sub_cfg, patch_cfg=patch_cfg, views_cfg=views_cfg)
+            self.datasets.append(ds)
+            self.source_names.append(src_name)
+            self.source_lengths.append(len(ds))
+            self.offsets.append(offset)
+            offset += len(ds)
+
+        self.total_len = offset
+        self.offset_ends = [off + ln for off, ln in zip(self.offsets, self.source_lengths)]
+
+    def __len__(self) -> int:
+        return self.total_len
+
+    def _locate(self, idx: int) -> tuple[int, int]:
+        if idx < 0 or idx >= self.total_len:
+            raise IndexError(idx)
+        src_idx = bisect_right(self.offset_ends, idx)
+        if src_idx >= len(self.datasets):
+            src_idx = len(self.datasets) - 1
+        local_idx = idx - self.offsets[src_idx]
+        return src_idx, local_idx
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        src_idx, local_idx = self._locate(idx)
+        item = self.datasets[src_idx][local_idx]
+        item["metadata"]["source_name"] = self.source_names[src_idx]
+        item["metadata"]["source_id"] = int(src_idx)
+        return item
+
+    def get_group_keys_by_index(self, group_by: str = "eqn_id") -> list[str]:
+        keys: list[str] = []
+        for src_name, ds in zip(self.source_names, self.datasets):
+            base = ds.get_group_keys_by_index(group_by)
+            keys.extend([f"{src_name}|{k}" for k in base])
+        return keys
+
+    def get_source_names_by_index(self) -> list[str]:
+        out: list[str] = []
+        for src_name, ln in zip(self.source_names, self.source_lengths):
+            out.extend([src_name] * ln)
+        return out
 
 
 @dataclass
@@ -170,6 +250,8 @@ class IconOperatorPromptDataset(Dataset):
         self.quest_num = int(cfg.get("quest_num", 1))
         if self.quest_num != 1:
             raise ValueError("Operator-level mode currently supports quest_num=1")
+        self.source_name = str(cfg.get("source_name", "default"))
+        self.source_id = int(cfg.get("source_id", 0))
 
         self.records: list[RecordIndex] = []
         for fp in self.file_paths:
@@ -352,6 +434,8 @@ class IconOperatorPromptDataset(Dataset):
                 "sid": int(quest_sid if quest_sid is not None else -1),
                 "direction": "fwd",
                 "data_time_stride": data_time_stride_ref,
+                "source_name": self.source_name,
+                "source_id": self.source_id,
                 "demo_num": self.demo_num,
                 "sample_demo_num": self.sample_demo_num,
                 "instance_level": "operator",
