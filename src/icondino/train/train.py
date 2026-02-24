@@ -55,7 +55,40 @@ def _cosine_interp(start: float, end: float, t01: float) -> float:
     return float(end + 0.5 * (start - end) * (1.0 + math.cos(math.pi * t)))
 
 
-def teacher_momentum_at_step(cfg: DictConfig, step: int, max_steps: int) -> float:
+def _linear_interp(start: float, end: float, t01: float) -> float:
+    t = min(max(float(t01), 0.0), 1.0)
+    return float(start + (end - start) * t)
+
+
+def _exp_ease_out_interp(start: float, end: float, t01: float, k: float = 4.0) -> float:
+    t = min(max(float(t01), 0.0), 1.0)
+    if abs(end - start) < 1e-12:
+        return float(start)
+    k = max(float(k), 1e-6)
+    alpha = (1.0 - math.exp(-k * t)) / (1.0 - math.exp(-k))
+    return float(start + (end - start) * alpha)
+
+
+def _curriculum_restart_steps(stages: list[dict[str, Any]], max_steps: int) -> list[int]:
+    """Restart points for phase transitions that introduce new distributions.
+
+    We ignore stage starts at step=1 and stage starts at the final step (used as a terminal target anchor).
+    """
+    restarts = []
+    for st in stages:
+        s = int(st.get("start_step", 1))
+        if s <= 1 or s >= max_steps:
+            continue
+        restarts.append(s)
+    return sorted(set(restarts))
+
+
+def teacher_momentum_at_step(
+    cfg: DictConfig,
+    step: int,
+    max_steps: int,
+    curriculum_stages: list[dict[str, Any]] | None = None,
+) -> float:
     train_cfg = cfg.train
     schedule = str(train_cfg.get("teacher_momentum_schedule", "constant"))
     start = float(train_cfg.get("teacher_momentum_base", train_cfg.get("teacher_momentum", 0.996)))
@@ -65,6 +98,29 @@ def teacher_momentum_at_step(cfg: DictConfig, step: int, max_steps: int) -> floa
     if schedule == "cosine":
         t = (step - 1) / max(max_steps - 1, 1)
         return _cosine_interp(start, end, t)
+    if schedule == "curriculum_dipped_cosine":
+        t = (step - 1) / max(max_steps - 1, 1)
+        baseline = _cosine_interp(start, end, t)
+        stages = curriculum_stages if curriculum_stages is not None else _curriculum_stages_for_training(cfg, max_steps)
+        restart_steps = _curriculum_restart_steps(stages, max_steps)
+        if not restart_steps:
+            return baseline
+        restart_value = float(train_cfg.get("teacher_momentum_restart_value", start))
+        recover_steps = int(train_cfg.get("teacher_momentum_restart_recover_steps", 0))
+        if recover_steps <= 0:
+            recover_steps = max(
+                int(float(train_cfg.get("teacher_momentum_restart_recover_frac", 0.03)) * max_steps),
+                int(train_cfg.get("teacher_momentum_restart_recover_min_steps", 200)),
+            )
+        recover_steps = max(recover_steps, 1)
+        for rs in restart_steps:
+            if rs <= step < (rs + recover_steps):
+                target_step = min(max_steps, rs + recover_steps - 1)
+                target_t = (target_step - 1) / max(max_steps - 1, 1)
+                target_baseline = _cosine_interp(start, end, target_t)
+                local_t = (step - rs) / max(recover_steps - 1, 1)
+                return _cosine_interp(restart_value, target_baseline, local_t)
+        return baseline
     raise ValueError(f"Unsupported train.teacher_momentum_schedule={schedule}")
 
 
@@ -93,6 +149,127 @@ def teacher_temp_at_step(cfg: DictConfig, step: int, max_steps: int) -> float:
         return _cosine_interp(start_temp, end_temp, t)
 
     raise ValueError(f"Unsupported loss.teacher_temp_schedule={schedule}")
+
+
+def _curriculum_interp_mode(cfg: DictConfig) -> str:
+    try:
+        return str(cfg.data.multi_source.sampling.curriculum.get("interpolation", "step"))
+    except Exception:
+        return "step"
+
+
+def _curriculum_weights_at_step(
+    cfg: DictConfig,
+    stages: list[dict[str, Any]],
+    step: int,
+    max_steps: int,
+) -> dict[str, float] | None:
+    if not stages:
+        return None
+    current = _curriculum_stage_for_step(stages, step)
+    if current is None:
+        return None
+    mode = _curriculum_interp_mode(cfg)
+    if mode == "step":
+        return dict(current["weights"])
+
+    # Find next anchor stage for interpolation.
+    next_stage = None
+    for st in stages:
+        if int(st["start_step"]) > int(current["start_step"]):
+            next_stage = st
+            break
+    if next_stage is None:
+        return dict(current["weights"])
+
+    start_step = int(current["start_step"])
+    end_step = int(next_stage["start_step"])
+    if end_step <= start_step:
+        return dict(current["weights"])
+
+    t = (step - start_step) / max(end_step - start_step, 1)
+    t = min(max(float(t), 0.0), 1.0)
+    exp_k = float(cfg.data.multi_source.sampling.curriculum.get("interp_exp_k", 4.0))
+    out: dict[str, float] = {}
+    for k in current["weights"].keys():
+        a = float(current["weights"].get(k, 0.0))
+        b = float(next_stage["weights"].get(k, 0.0))
+        if mode == "linear":
+            out[k] = _linear_interp(a, b, t)
+        elif mode in {"exp_ease_out", "ease_out_exp"}:
+            out[k] = _exp_ease_out_interp(a, b, t, k=exp_k)
+        else:
+            raise ValueError(f"Unsupported curriculum interpolation mode={mode}")
+    s = sum(max(v, 0.0) for v in out.values())
+    if s <= 0:
+        return dict(current["weights"])
+    return {k: max(v, 0.0) / s for k, v in out.items()}
+
+
+def _optimizer_lr_at_step(
+    cfg: DictConfig,
+    step: int,
+    max_steps: int,
+    curriculum_stages: list[dict[str, Any]] | None = None,
+) -> float:
+    optim_cfg = cfg.optim
+    base_lr = float(optim_cfg.get("lr", 1.0e-4))
+    schedule = str(optim_cfg.get("lr_schedule", "constant"))
+    if schedule == "constant" or max_steps <= 1:
+        return base_lr
+
+    if schedule != "curriculum_warm_restarts":
+        raise ValueError(f"Unsupported optim.lr_schedule={schedule}")
+
+    warmup_steps = int(optim_cfg.get("warmup_steps", 0))
+    if warmup_steps <= 0:
+        warmup_steps = max(1, int(float(optim_cfg.get("warmup_frac", 0.1)) * max_steps))
+
+    # Curriculum phase starts define restart points. Ignore final-step terminal anchor.
+    stages = curriculum_stages if curriculum_stages is not None else _curriculum_stages_for_training(cfg, max_steps)
+    phase_starts = [1] + _curriculum_restart_steps(stages, max_steps)
+    phase_starts = sorted(set(s for s in phase_starts if 1 <= s <= max_steps))
+    phase_ends_exclusive = phase_starts[1:] + [max_steps + 1]
+
+    phase_end_ratios = [float(x) for x in list(optim_cfg.get("phase_end_lr_ratios", [0.7, 0.5, 0.2]))]
+    if not phase_end_ratios:
+        phase_end_ratios = [0.2]
+
+    restart_peak_ratio = float(optim_cfg.get("restart_peak_ratio", 1.0))
+    restart_start_ratio = float(optim_cfg.get("restart_start_ratio", 0.35))
+    restart_warmup_frac = float(optim_cfg.get("restart_warmup_frac", 0.1))
+    restart_warmup_min_steps = int(optim_cfg.get("restart_warmup_min_steps", 200))
+
+    # Find current phase index.
+    phase_idx = 0
+    for i, ps in enumerate(phase_starts):
+        if step >= ps:
+            phase_idx = i
+        else:
+            break
+    phase_idx = min(phase_idx, len(phase_starts) - 1)
+    phase_start = phase_starts[phase_idx]
+    phase_end_excl = phase_ends_exclusive[phase_idx]
+    phase_len = max(1, phase_end_excl - phase_start)
+    phase_end_ratio = phase_end_ratios[min(phase_idx, len(phase_end_ratios) - 1)]
+
+    if phase_idx == 0:
+        if step <= warmup_steps:
+            return _linear_interp(0.0, base_lr, (step - 1) / max(warmup_steps - 1, 1))
+        # Cosine decay over the remainder of phase 1.
+        decay_start = max(warmup_steps + 1, phase_start)
+        t = (step - decay_start) / max((phase_end_excl - decay_start) - 1, 1)
+        return _cosine_interp(base_lr, base_lr * phase_end_ratio, t)
+
+    # Restarted phases: short warmup restart at phase boundary, then cosine decay.
+    restart_warmup_steps = max(restart_warmup_min_steps, int(restart_warmup_frac * phase_len))
+    restart_warmup_steps = min(restart_warmup_steps, max(1, phase_len - 1))
+    if step < phase_start + restart_warmup_steps:
+        t = (step - phase_start) / max(restart_warmup_steps - 1, 1)
+        return _linear_interp(base_lr * restart_start_ratio, base_lr * restart_peak_ratio, t)
+    decay_start = phase_start + restart_warmup_steps
+    t = (step - decay_start) / max((phase_end_excl - decay_start) - 1, 1)
+    return _cosine_interp(base_lr * restart_peak_ratio, base_lr * phase_end_ratio, t)
 
 
 def _curriculum_stages_for_training(cfg: DictConfig, max_steps: int) -> list[dict[str, Any]]:
@@ -193,13 +370,13 @@ def main(cfg: DictConfig) -> None:
             for st in curriculum_stages:
                 wmsg = ", ".join(f"{k}={v:.3f}" for k, v in st["weights"].items())
                 print(f"[train] curriculum stage[{st['index']}] start_step={st['start_step']} ({st['start_frac']:.3f}) {wmsg}")
+            interp_mode = _curriculum_interp_mode(cfg)
+            print(f"[train] curriculum interpolation={interp_mode}")
             expected_source_steps: dict[str, float] = {k: 0.0 for k in current_stage["weights"].keys()}
-            for i, st in enumerate(curriculum_stages):
-                start = int(st["start_step"])
-                next_start = int(curriculum_stages[i + 1]["start_step"]) if (i + 1) < len(curriculum_stages) else (max_steps + 1)
-                span = max(0, next_start - start)
-                for src, w in st["weights"].items():
-                    expected_source_steps[src] = expected_source_steps.get(src, 0.0) + span * float(w)
+            for s in range(1, max_steps + 1):
+                w_now = _curriculum_weights_at_step(cfg, curriculum_stages, s, max_steps) or {}
+                for src, w in w_now.items():
+                    expected_source_steps[src] = expected_source_steps.get(src, 0.0) + float(w)
             emsg = ", ".join(f"{k}~{v:.0f}" for k, v in expected_source_steps.items())
             print(f"[train] curriculum expected source-equivalent steps over max_steps={max_steps}: {emsg}")
 
@@ -217,43 +394,52 @@ def main(cfg: DictConfig) -> None:
         save_final = bool(cfg.train.save_final_checkpoint)
 
         train_iter = infinite_loader(train_loader)
+        # Smooth curriculum pacing is implemented by updating source weights on the sampler at runtime.
+        train_batch_sampler = getattr(train_loader, "batch_sampler", None)
+        last_runtime_source_weights: dict[str, float] | None = None
         model.train()
 
         for step in range(1, max_steps + 1):
+            current_runtime_source_weights = None
             if curriculum_stages:
+                current_runtime_source_weights = _curriculum_weights_at_step(cfg, curriculum_stages, step, max_steps)
+                if (
+                    current_runtime_source_weights is not None
+                    and hasattr(train_batch_sampler, "set_source_weights")
+                    and current_runtime_source_weights != last_runtime_source_weights
+                ):
+                    train_batch_sampler.set_source_weights(current_runtime_source_weights)
+                    last_runtime_source_weights = dict(current_runtime_source_weights)
+
                 stage_now = _curriculum_stage_for_step(curriculum_stages, step)
                 if stage_now is not None and (current_stage is None or stage_now["index"] != current_stage["index"]):
                     current_stage = stage_now
-                    active_loader_cfg = _cfg_with_curriculum_stage(cfg, current_stage)
-                    train_loader, valid_loader = build_dataloaders(active_loader_cfg)
-                    train_iter = infinite_loader(train_loader)
                     weights_msg = ", ".join(f"{k}={v:.3f}" for k, v in current_stage["weights"].items())
                     print(
                         f"[train] curriculum stage switch at step={step}: "
                         f"stage={current_stage['name']} weights: {weights_msg}"
-                    )
-                    wandb_log(
-                        wandb_run,
-                        {f"train/curriculum_weight/{k}": float(v) for k, v in current_stage["weights"].items()},
-                        step=step,
                     )
 
             batch = next(train_iter)
             batch = move_to_device(batch, device)
 
             optimizer.zero_grad(set_to_none=True)
+            lr_now = _optimizer_lr_at_step(cfg, step, max_steps, curriculum_stages=curriculum_stages)
+            for pg in optimizer.param_groups:
+                pg["lr"] = float(lr_now)
             teacher_temp = teacher_temp_at_step(cfg, step, max_steps)
             total_loss, loss_dict, aux = model.compute_losses(batch, teacher_temp=teacher_temp, return_aux=True)
             total_loss.backward()
             if grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(model.student.parameters(), grad_clip)
             optimizer.step()
-            ema_momentum = teacher_momentum_at_step(cfg, step, max_steps)
+            ema_momentum = teacher_momentum_at_step(cfg, step, max_steps, curriculum_stages=curriculum_stages)
             model.update_teacher(ema_momentum)
 
             if step % log_every == 0 or step == 1 or step == max_steps:
                 metrics = {k: float(v.detach().cpu().item()) for k, v in loss_dict.items()}
                 metrics["total_loss"] = float(total_loss.detach().cpu().item())
+                metrics["lr"] = float(lr_now)
                 metrics["teacher_temp"] = float(teacher_temp)
                 metrics["teacher_momentum"] = float(ema_momentum)
                 msg = " ".join([f"{k}={v:.6f}" for k, v in metrics.items()])
@@ -267,10 +453,6 @@ def main(cfg: DictConfig) -> None:
                         by_src.setdefault(src, []).append(float(val))
                     for src, vals in by_src.items():
                         wandb_payload[f"train/icon_sup_loss_by_source/{src}"] = float(sum(vals) / len(vals))
-                        wandb_payload[f"train/batch_fraction_by_source/{src}"] = float(len(vals) / len(source_names))
-                if current_stage is not None:
-                    for src, w in current_stage["weights"].items():
-                        wandb_payload[f"train/curriculum_weight/{src}"] = float(w)
                 wandb_log(wandb_run, wandb_payload, step=step)
             if save_every > 0 and step % save_every == 0:
                 path = save_checkpoint(model, optimizer, cfg, step)

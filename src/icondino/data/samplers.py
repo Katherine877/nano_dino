@@ -178,6 +178,10 @@ class MultiSourceGroupedBatchSampler(Sampler[list[int]]):
         self.sources = sorted(self.source_to_indices.keys())
         self.all_indices = list(range(self.dataset_len))
 
+    def set_source_weights(self, source_weights: dict[str, float]) -> None:
+        """Update source sampling weights at runtime (used for smooth curriculum pacing)."""
+        self.source_weights = {str(k): float(v) for k, v in source_weights.items()}
+
     def __len__(self) -> int:
         if self.drop_last:
             return self.dataset_len // self.batch_size

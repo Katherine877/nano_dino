@@ -4,9 +4,16 @@ max_steps: 2
 log_every: 1
 run_valid_smoke: true
 teacher_momentum: 0.996
-teacher_momentum_schedule: cosine  # constant | cosine (default should remain scheduled; use constant only for ablation)
+teacher_momentum_schedule: curriculum_dipped_cosine  # constant | cosine | curriculum_dipped_cosine
 teacher_momentum_base: 0.996
 teacher_momentum_final: 1.0
+# On curriculum boundary steps (e.g., 40% / 70%), temporarily dip momentum so the
+# teacher can adapt faster to the newly introduced harder data, then recover to the cosine baseline.
+teacher_momentum_restart_value: 0.996
+teacher_momentum_restart_recover_frac: 0.03
+teacher_momentum_restart_recover_min_steps: 200
+# Optional explicit override; 0 => derive from recover_frac/min_steps
+teacher_momentum_restart_recover_steps: 0
 grad_clip_norm: 1.0
 save_every_steps: 0
 save_final_checkpoint: true

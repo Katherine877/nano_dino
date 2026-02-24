@@ -93,6 +93,78 @@ def _slice_view_batch_demo_prefix(view_batch: dict[str, torch.Tensor], demo_num:
     return out
 
 
+def _slice_batch_rows(x: Any, row_indices: list[int]) -> Any:
+    """Slice nested batch structures on the leading batch dimension."""
+    if torch.is_tensor(x):
+        if x.ndim == 0:
+            return x
+        idx = torch.as_tensor(row_indices, device=x.device, dtype=torch.long)
+        return x.index_select(0, idx)
+    if isinstance(x, dict):
+        return {k: _slice_batch_rows(v, row_indices) for k, v in x.items()}
+    if isinstance(x, list):
+        return [x[i] for i in row_indices]
+    if isinstance(x, tuple):
+        return tuple(_slice_batch_rows(list(x), row_indices))
+    return x
+
+
+def _eval_teacher_temp(cfg: DictConfig) -> float:
+    sched = str(cfg.loss.get("teacher_temp_schedule", "constant"))
+    if sched in {"constant", "warmup_constant"}:
+        return float(cfg.loss.get("teacher_temp", 0.07))
+    if sched == "warmup_cosine":
+        return float(cfg.loss.get("teacher_temp_final", cfg.loss.get("teacher_temp", 0.07)))
+    return float(cfg.loss.get("teacher_temp", 0.07))
+
+
+def evaluate_loss_monitor_by_source(
+    model: IconMetaArch,
+    loader,
+    device: torch.device,
+    teacher_temp: float,
+) -> tuple[dict[str, float], dict[str, dict[str, float]]]:
+    """Aggregate eval losses overall and by source on the given loader.
+
+    Per-source losses are computed by slicing each batch by `metadata.source_name` and
+    re-running `compute_losses` on the subset. This makes DINO/iBOT losses source-specific
+    (not just icon_sup), at the cost of extra eval compute.
+    """
+    model.eval()
+    overall_sum: dict[str, float] = {}
+    overall_count = 0
+    per_source_sum: dict[str, dict[str, float]] = {}
+    per_source_count: dict[str, int] = {}
+
+    with torch.no_grad():
+        for batch in loader:
+            batch = move_to_device(batch, device)
+            _, loss_dict = model.compute_losses(batch, teacher_temp=teacher_temp)
+            bsz = int(batch["metadata"]["data_time_stride"].shape[0])
+            overall_count += bsz
+            for name, val in loss_dict.items():
+                overall_sum[name] = overall_sum.get(name, 0.0) + float(val.detach().cpu().item()) * bsz
+
+            source_names = [str(s) for s in batch["metadata"].get("source_name", ["default"] * bsz)]
+            idx_by_src: dict[str, list[int]] = {}
+            for i, src in enumerate(source_names):
+                idx_by_src.setdefault(src, []).append(i)
+            for src, idxs in idx_by_src.items():
+                sub_batch = _slice_batch_rows(batch, idxs)
+                _, sub_loss_dict = model.compute_losses(sub_batch, teacher_temp=teacher_temp)
+                per_source_count[src] = per_source_count.get(src, 0) + len(idxs)
+                slot = per_source_sum.setdefault(src, {})
+                for name, val in sub_loss_dict.items():
+                    slot[name] = slot.get(name, 0.0) + float(val.detach().cpu().item()) * len(idxs)
+
+    overall = {k: (v / max(overall_count, 1)) for k, v in overall_sum.items()}
+    per_source = {
+        src: {k: (v / max(per_source_count.get(src, 1), 1)) for k, v in loss_sums.items()}
+        for src, loss_sums in per_source_sum.items()
+    }
+    return overall, per_source
+
+
 def _decode_quest_sequence_from_patches(pred_patch_values, view_batch):
     """Reconstruct quest_qoi sequence from patch predictions.
 
@@ -257,6 +329,30 @@ def main(cfg: DictConfig) -> None:
         zero_baseline: dict[int, float] = {}
         per_source_results: dict[str, dict[int, float]] = {}
         per_source_zero_baseline: dict[str, dict[int, float]] = {}
+        # Loss monitor loader (separate from demo-sweep slicing) for source-specific eval losses.
+        loss_loader = build_eval_loader(cfg, demo_num=max_demo)
+        eval_teacher_temp = _eval_teacher_temp(cfg)
+        eval_loss_overall, eval_loss_by_source = evaluate_loss_monitor_by_source(
+            model=model,
+            loader=loss_loader,
+            device=device,
+            teacher_temp=eval_teacher_temp,
+        )
+        if eval_loss_overall:
+            print(
+                "[eval-loss] "
+                + " ".join(f"{k}={v:.6f}" for k, v in sorted(eval_loss_overall.items()))
+            )
+            wandb_log(
+                wandb_run,
+                {f"eval_loss/{k}": v for k, v in eval_loss_overall.items()},
+            )
+            for src, loss_map in sorted(eval_loss_by_source.items()):
+                wandb_log(
+                    wandb_run,
+                    {f"eval_loss/by_source/{src}/{k}": v for k, v in loss_map.items()},
+                )
+
         protocol = str(cfg.eval.get("protocol", "icon_tutorial_aligned"))
         if protocol == "icon_tutorial_aligned":
             loader = build_eval_loader(cfg, demo_num=max_demo)
@@ -298,6 +394,11 @@ def main(cfg: DictConfig) -> None:
                 summary["eval/zero_baseline_rmse"] = zero_baseline.get(max_demo, float("nan"))
             for src, src_res in per_source_results.items():
                 summary[f"eval/by_source/{src}/rmse_demo{max_demo}"] = src_res.get(max_demo, float("nan"))
+            for k, v in eval_loss_overall.items():
+                summary[f"eval_loss/{k}"] = v
+            for src, loss_map in eval_loss_by_source.items():
+                for k, v in loss_map.items():
+                    summary[f"eval_loss/by_source/{src}/{k}"] = v
             wandb_log(wandb_run, summary)
     finally:
         wandb_finish(wandb_run)

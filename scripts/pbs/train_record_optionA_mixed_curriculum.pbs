@@ -18,16 +18,16 @@ set -u
 #   Wandb is enabled by default via configs/icondino_train.yaml -> logging=wandb.
 #
 # Curriculum (default in configs/data/weno_mixed_forward_curriculum.yaml):
-#   stage1 start_frac=0.0  : linear=1.0, linear_5=0.0, cubic=0.0
-#   stage2 start_frac=0.4  : linear=0.5, linear_5=0.5, cubic=0.0
-#   stage3 start_frac=0.7  : linear=1/3, linear_5=1/3, cubic=1/3
+#   phase1 [0%,40%]   : linear only
+#   phase2 [40%,70%]  : smooth ramp [1,0,0] -> [0.4,0.6,0]
+#   phase3 [70%,100%] : smooth ramp [0.4,0.6,0] -> [0.15,0.20,0.65]
 #
 # For train.max_steps=40000, train.py resolves milestones to approximately:
-#   step 1      : linear only
-#   step 16001  : add linear_5 (50/50)
-#   step 28001  : add cubic (1/3 each)
+#   step 1      : phase1 start (linear only)
+#   step 16001  : phase2 ramp start
+#   step 28001  : phase3 ramp start
 # Expected source-equivalent steps (roughly):
-#   linear ~26000, linear_5 ~10000, cubic ~4000
+#   linear ~24960, linear_5 ~9045, cubic ~5995
 
 PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.train.train \
   data=weno_mixed_forward_curriculum \
@@ -37,5 +37,6 @@ PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.train.train \
   logging.group=record_optionA_mixed_curriculum \
   logging.run_name=record_optionA_mixed_curriculum_bs2048_steps40000 \
   train.max_steps=40000 \
+  train.save_every_steps=5000 \
   train.checkpoint_dir=/scratch/e1583532/nano_dino/checkpoints/record_optionA_mixed_curriculum_bs2048_steps40000 \
   "$@"

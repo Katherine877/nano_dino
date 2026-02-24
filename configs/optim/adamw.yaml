@@ -2,3 +2,23 @@ lr: 1.0e-4
 beta1: 0.9
 beta2: 0.999
 weight_decay: 0.05
+
+# Learning-rate schedule (default: curriculum-aware warm restarts)
+# This keeps LR energetic at curriculum boundaries (40% / 70%) when new datasets are introduced.
+lr_schedule: curriculum_warm_restarts   # constant | curriculum_warm_restarts
+
+# Initial warmup (doc-aligned: ~10% of total steps)
+warmup_frac: 0.10
+warmup_steps: 0  # if >0, overrides warmup_frac
+
+# Phase-end LR ratios relative to `lr` for curriculum phases:
+# phase1 [0%,40%] -> phase_end_lr_ratios[0]
+# phase2 [40%,70%] -> phase_end_lr_ratios[1]
+# phase3 [70%,100%] -> phase_end_lr_ratios[2]
+phase_end_lr_ratios: [0.75, 0.55, 0.20]
+
+# Warm-restart behavior at curriculum boundaries (40%, 70%)
+restart_start_ratio: 0.35
+restart_peak_ratio: 1.00
+restart_warmup_frac: 0.10
+restart_warmup_min_steps: 200
