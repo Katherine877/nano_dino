@@ -1,0 +1,31 @@
+#!/bin/bash
+#PBS -P CFP01-SF-009
+#PBS -j oe
+#PBS -k oed
+#PBS -N rec-mixA-eval
+#PBS -l select=1:ngpus=1:ncpus=4:mem=32gb
+#PBS -l walltime=06:00:00
+
+set -eo pipefail
+cd "$PBS_O_WORKDIR"
+source ~/.bashrc
+source scripts/pbs/env.pbs.sh
+set -u
+
+# Eval for mixed curriculum training (record mode + Option A x_window8).
+# Reports:
+# - overall RMSE demo sweep (0..5)
+# - per-source RMSE for linear / linear_5 / cubic
+# - eval losses (episode_dino, operator_dino, patch_ibot, icon_sup) overall and per-source
+
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.eval.run_eval \
+  data=weno_mixed_forward_curriculum \
+  patch=x_window8 \
+  views=dino_pde \
+  experiment.name=record_optionA_mixed_curriculum_eval \
+  logging.group=record_optionA_mixed_curriculum \
+  logging.run_name=record_optionA_mixed_curriculum_eval_latest \
+  eval.checkpoint_path=/scratch/e1583532/nano_dino/checkpoints/record_optionA_mixed_curriculum_bs2048_steps40000/latest.pt \
+  eval.batch_size=64 \
+  eval.demo_num_max=5 \
+  "$@"

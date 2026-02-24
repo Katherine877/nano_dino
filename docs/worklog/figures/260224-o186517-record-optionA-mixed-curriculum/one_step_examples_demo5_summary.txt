@@ -1,0 +1,12 @@
+[linear]
+  ex0: eid=0 sid=0 rmse=0.086054
+  ex1: eid=0 sid=1 rmse=0.073876
+  ex2: eid=0 sid=10 rmse=0.050590
+[linear_5]
+  ex0: eid=0 sid=0 rmse=0.117789
+  ex1: eid=0 sid=1 rmse=0.108311
+  ex2: eid=0 sid=10 rmse=0.101799
+[cubic]
+  ex0: eid=0 sid=0 rmse=0.098919
+  ex1: eid=0 sid=1 rmse=0.358189
+  ex2: eid=0 sid=10 rmse=0.153413

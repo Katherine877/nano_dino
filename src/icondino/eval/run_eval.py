@@ -343,15 +343,6 @@ def main(cfg: DictConfig) -> None:
                 "[eval-loss] "
                 + " ".join(f"{k}={v:.6f}" for k, v in sorted(eval_loss_overall.items()))
             )
-            wandb_log(
-                wandb_run,
-                {f"eval_loss/{k}": v for k, v in eval_loss_overall.items()},
-            )
-            for src, loss_map in sorted(eval_loss_by_source.items()):
-                wandb_log(
-                    wandb_run,
-                    {f"eval_loss/by_source/{src}/{k}": v for k, v in loss_map.items()},
-                )
 
         protocol = str(cfg.eval.get("protocol", "icon_tutorial_aligned"))
         if protocol == "icon_tutorial_aligned":
@@ -400,6 +391,18 @@ def main(cfg: DictConfig) -> None:
                 for k, v in loss_map.items():
                     summary[f"eval_loss/by_source/{src}/{k}"] = v
             wandb_log(wandb_run, summary)
+        # Important: log eval_loss payloads after demo-sweep logging so wandb auto-step
+        # does not advance before explicit `step=demos` points (which would drop early demo steps).
+        if eval_loss_overall:
+            wandb_log(
+                wandb_run,
+                {f"eval_loss/{k}": v for k, v in eval_loss_overall.items()},
+            )
+            for src, loss_map in sorted(eval_loss_by_source.items()):
+                wandb_log(
+                    wandb_run,
+                    {f"eval_loss/by_source/{src}/{k}": v for k, v in loss_map.items()},
+                )
     finally:
         wandb_finish(wandb_run)
 

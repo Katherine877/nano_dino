@@ -178,6 +178,45 @@ Reason:
 - future compatibility with non-image modalities and variable-length contexts
 - easier to preserve ICON semantics than forcing a fake image layout
 
+### Patch Content Embedding vs Positional Embedding (Phase-1 Implementation Note)
+
+Current implementation does **not** use a single ViT-style image patch embed + sinusoidal PE.
+
+Instead, each patch token is built in two steps:
+
+1. `patch_proj` (content embedding; not positional embedding)
+- For each patch, we collect per-point features and flatten them, then map to `D` with a linear layer.
+- Per-point features are:
+  - `x` coordinate
+  - `u` value (may be masked/zero-filled)
+  - `observed_mask` (whether `u` is truly visible)
+  - `valid_mask` (whether the point is real vs patch padding)
+- Why:
+  - `observed_mask` avoids ambiguity between "true zero" and "hidden/masked then zero-filled"
+  - `valid_mask` avoids padding leakage into content semantics
+  - this is a simple but flexible patch-content encoder for non-image data
+
+2. Additive metadata/position embeddings
+- `role_emb`: token role (`demo_cond`, `demo_qoi`, `quest_cond`, `quest_qoi`)
+- `slot_emb`: demo/quest slot index
+- `x_patch_emb`: learned patch-position embedding along `x`
+- `stride_mlp(stride)`: learned embedding of data time stride (broadcast to all tokens)
+
+Data leakage note (important)
+- `quest_qoi` values are not visible to the model input:
+  - input `value_seq` is zero-filled
+  - `observed=False` so `value_obs_mask=False`
+  - ground-truth is stored separately as `target_values` for supervised loss only
+- iBOT masking does **not** use `quest_qoi` as masked-token targets:
+  - only `eligible_mask=True` patches are sampled
+  - `eligible_mask=True` is assigned only to `observed=True` patches
+  - therefore iBOT patch loss applies to visible patches (e.g., `demo_cond`, `demo_qoi`, `quest_cond`) and not `quest_qoi`
+
+`stride_mlp` usefulness in current data
+- In the current forward-only datasets used so far, `stride` is effectively constant (`200`)
+- So `stride_mlp` carries little sample-specific information right now (it behaves like an almost constant bias)
+- We keep it because it becomes useful immediately when mixing multiple strides (or future task variants)
+
 ## CLS Design (Hierarchical / Two-Level, Agreed Direction)
 
 We agreed the hierarchical CLS idea is useful.
