@@ -118,6 +118,19 @@ def _eval_teacher_temp(cfg: DictConfig) -> float:
     return float(cfg.loss.get("teacher_temp", 0.07))
 
 
+def _eval_inference_network_name(cfg: DictConfig) -> str:
+    name = str(cfg.eval.get("inference_network", "teacher")).strip().lower()
+    if name not in {"teacher", "student"}:
+        raise ValueError(f"Unsupported eval.inference_network={name}; expected 'teacher' or 'student'")
+    return name
+
+
+def _forward_eval_predictor(model: IconMetaArch, cfg: DictConfig, view_batch, stride_vals):
+    net_name = _eval_inference_network_name(cfg)
+    net = model.teacher if net_name == "teacher" else model.student
+    return net.forward_views(view_batch, stride_values=stride_vals)
+
+
 def evaluate_loss_monitor_by_source(
     model: IconMetaArch,
     loader,
@@ -191,7 +204,7 @@ def _decode_quest_sequence_from_patches(pred_patch_values, view_batch):
     return pred, target, point_mask
 
 
-def evaluate_demo_num(model: IconMetaArch, loader, device: torch.device) -> float:
+def evaluate_demo_num(model: IconMetaArch, loader, device: torch.device, cfg: DictConfig) -> float:
     model.eval()
     sq_err_sum = 0.0
     n_points = 0
@@ -199,7 +212,7 @@ def evaluate_demo_num(model: IconMetaArch, loader, device: torch.device) -> floa
         for batch in loader:
             batch = move_to_device(batch, device)
             stride_vals = batch["metadata"]["data_time_stride"]
-            out = model.student.forward_views(batch["teacher_global"], stride_values=stride_vals)
+            out = _forward_eval_predictor(model, cfg, batch["teacher_global"], stride_vals)
             # Evaluate on first global view only.
             pred_patch_values = out.quest_patch_pred[:, 0]
             teacher_global_view0 = {k: v[:, 0] if torch.is_tensor(v) else v for k, v in batch["teacher_global"].items()}
@@ -217,6 +230,7 @@ def evaluate_demo_sweep_icon_aligned(
     model: IconMetaArch,
     loader,
     device: torch.device,
+    cfg: DictConfig,
     max_demo: int,
     compute_zero_baseline: bool = True,
 ) -> tuple[dict[int, float], dict[int, float], dict[str, dict[int, float]], dict[str, dict[int, float]]]:
@@ -244,7 +258,7 @@ def evaluate_demo_sweep_icon_aligned(
 
             for demos in range(max_demo + 1):
                 teacher_global = _slice_view_batch_demo_prefix(teacher_global_full, demo_num=demos)
-                out = model.student.forward_views(teacher_global, stride_values=stride_vals)
+                out = _forward_eval_predictor(model, cfg, teacher_global, stride_vals)
                 pred_patch_values = out.quest_patch_pred[:, 0]
                 teacher_global_view0 = {k: v[:, 0] if torch.is_tensor(v) else v for k, v in teacher_global.items()}
                 pred, target, point_mask = _decode_quest_sequence_from_patches(pred_patch_values, teacher_global_view0)
@@ -323,6 +337,7 @@ def main(cfg: DictConfig) -> None:
         if "teacher" in payload:
             model.teacher.load_state_dict(payload["teacher"])
         print(f"[eval] loaded checkpoint: {ckpt_path}")
+        print(f"[eval] inference_network={_eval_inference_network_name(cfg)}")
 
         max_demo = int(cfg.eval.demo_num_max)
         results: dict[int, float] = {}
@@ -351,6 +366,7 @@ def main(cfg: DictConfig) -> None:
                 model=model,
                 loader=loader,
                 device=device,
+                cfg=cfg,
                 max_demo=max_demo,
                 compute_zero_baseline=bool(cfg.eval.get("compute_zero_baseline", True)),
             )
@@ -368,7 +384,7 @@ def main(cfg: DictConfig) -> None:
         elif protocol == "legacy_loader_per_demo":
             for demos in range(max_demo + 1):
                 loader = build_eval_loader(cfg, demo_num=demos)
-                err = evaluate_demo_num(model, loader, device)
+                err = evaluate_demo_num(model, loader, device, cfg)
                 results[demos] = err
                 print(f"[eval] demo_num={demos} valid_error_rmse={err:.6f}")
                 wandb_log(wandb_run, {"eval/valid_error_rmse": err, "eval/demo_num": demos}, step=demos)

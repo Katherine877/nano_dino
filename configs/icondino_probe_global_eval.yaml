@@ -1,0 +1,30 @@
+defaults:
+  - data: weno_linear_forward
+  - patch: x_window8
+  - views: dino_pde
+  - model: patch_transformer_small
+  - loss: joint_default
+  - logging: wandb
+  - train: runtime
+  - _self_
+
+experiment:
+  name: icondino_probe_global_eval
+
+probe:
+  probe_checkpoint_path: ${oc.env:ICON_OUTPUT_ROOT,./outputs}/probe/global/best_global_probe.pt
+  global_view_index: 0
+
+eval:
+  seed: 42
+  batch_size: 128
+  demo_num_max: ${data.demo_num}
+  sample_demo_num: ${data.demo_num}
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  job:
+    chdir: false
+

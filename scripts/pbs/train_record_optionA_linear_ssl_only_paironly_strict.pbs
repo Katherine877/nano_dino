@@ -1,0 +1,35 @@
+#!/bin/bash
+#PBS -P CFP01-SF-009
+#PBS -j oe
+#PBS -k oed
+#PBS -N rec-lin-sslp
+#PBS -l select=1:ngpus=1:ncpus=12:mem=225gb
+#PBS -l walltime=24:00:00
+
+set -eo pipefail
+cd "$PBS_O_WORKDIR"
+source ~/.bashrc
+source scripts/pbs/env.pbs.sh
+set -u
+
+# Task:
+#   STRICT pair-only SSL pretrain (record mode + Option A x_window8, linear forward only)
+#   - no icon_sup_loss
+#   - freeze quest_head
+#   - no quest tokens in training data (only observed cond/qoi pairs)
+
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.train.train \
+  data=weno_linear_forward \
+  patch=x_window8 \
+  views=dino_pde \
+  experiment.name=record_optionA_linear_ssl_only_paironly_strict \
+  logging.group=record_optionA_linear_ssl_only_paironly_strict \
+  logging.run_name=record_optionA_linear_ssl_only_paironly_strict_bs2048_steps20000 \
+  data.ssl_pair_only=true \
+  loss.use_icon_supervised=false \
+  loss.icon_sup_weight=0.0 \
+  train.freeze_student_quest_head=true \
+  train.max_steps=20000 \
+  train.save_every_steps=5000 \
+  train.checkpoint_dir=/scratch/e1583532/nano_dino/checkpoints/record_optionA_linear_ssl_only_paironly_strict_bs2048_steps20000 \
+  "$@"

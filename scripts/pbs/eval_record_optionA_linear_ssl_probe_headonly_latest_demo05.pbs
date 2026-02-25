@@ -1,0 +1,30 @@
+#!/bin/bash
+#PBS -P CFP01-SF-009
+#PBS -j oe
+#PBS -k oed
+#PBS -N rec-lin-qhev
+#PBS -l select=1:ngpus=1:ncpus=4:mem=32gb
+#PBS -l walltime=04:00:00
+
+set -eo pipefail
+cd "$PBS_O_WORKDIR"
+source ~/.bashrc
+source scripts/pbs/env.pbs.sh
+set -u
+
+# Task:
+#   Evaluate linear-forward demo_num sweep (0..5) after head-only quest_head finetune from SSL.
+
+FT_CKPT="${FT_CKPT:-/scratch/e1583532/nano_dino/checkpoints/record_optionA_linear_ssl_probe_headonly_bs2048_steps5000/latest.pt}"
+
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.eval.run_eval \
+  data=weno_linear_forward \
+  patch=x_window8 \
+  views=dino_pde \
+  eval.checkpoint_path="${FT_CKPT}" \
+  eval.inference_network=teacher \
+  eval.demo_num_max=5 \
+  eval.batch_size=64 \
+  experiment.name=record_optionA_linear_ssl_probe_headonly_eval \
+  logging.group=record_optionA_linear_ssl_probe_headonly_eval \
+  logging.run_name=record_optionA_linear_ssl_probe_headonly_eval_demo05_latest

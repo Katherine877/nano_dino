@@ -3,6 +3,17 @@ device: auto
 max_steps: 2
 log_every: 1
 run_valid_smoke: true
+# Optional init from an existing checkpoint (for finetune/probing pipelines).
+init_checkpoint_path: null
+init_checkpoint_load_teacher: true
+init_checkpoint_load_optimizer: false
+# Training mode:
+# - full: standard training (default; unchanged behavior)
+# - head_only_quest: freeze student backbone + all heads except quest_head
+finetune_mode: full  # full | head_only_quest
+head_only_reset_quest_head: false
+# Optional explicit freeze for SSL ablations (e.g., pair-only SSL should not train quest_head).
+freeze_student_quest_head: false
 teacher_momentum: 0.996
 teacher_momentum_schedule: curriculum_dipped_cosine  # constant | cosine | curriculum_dipped_cosine
 teacher_momentum_base: 0.996

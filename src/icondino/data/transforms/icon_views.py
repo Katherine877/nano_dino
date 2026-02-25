@@ -116,6 +116,7 @@ class DataAugmentationICON:
         demo_indices: np.ndarray | None,
     ) -> dict[str, np.ndarray]:
         token_parts: list[dict[str, np.ndarray]] = []
+        pair_only_ssl = bool(episode.get("metadata", {}).get("ssl_pair_only", False))
 
         def add_sequence(
             role: str,
@@ -160,21 +161,22 @@ class DataAugmentationICON:
                 observed=True,
             )
 
-        add_sequence(
-            role="quest_cond",
-            slot_id=0,
-            x_seq=self._slice_x(episode["quest_cond_k"][0], x_slice),
-            value_seq=self._maybe_noise(self._slice_x(episode["quest_cond_v"][0], x_slice), noise_std, rng),
-            observed=True,
-        )
-        add_sequence(
-            role="quest_qoi",
-            slot_id=0,
-            x_seq=self._slice_x(episode["quest_qoi_k"][0], x_slice),
-            value_seq=np.zeros_like(self._slice_x(episode["quest_qoi_v"][0], x_slice), dtype=np.float32),
-            observed=False,
-            target_seq=self._slice_x(episode["quest_qoi_v"][0], x_slice),
-        )
+        if not pair_only_ssl:
+            add_sequence(
+                role="quest_cond",
+                slot_id=0,
+                x_seq=self._slice_x(episode["quest_cond_k"][0], x_slice),
+                value_seq=self._maybe_noise(self._slice_x(episode["quest_cond_v"][0], x_slice), noise_std, rng),
+                observed=True,
+            )
+            add_sequence(
+                role="quest_qoi",
+                slot_id=0,
+                x_seq=self._slice_x(episode["quest_qoi_k"][0], x_slice),
+                value_seq=np.zeros_like(self._slice_x(episode["quest_qoi_v"][0], x_slice), dtype=np.float32),
+                observed=False,
+                target_seq=self._slice_x(episode["quest_qoi_v"][0], x_slice),
+            )
 
         return concat_patch_dicts(token_parts)
 

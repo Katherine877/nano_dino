@@ -9,9 +9,11 @@
 
 5. Find inspiration from swav
 
-6. head?
+6. projection head?
 
 7. 混合精度
+
+8. sequence packing解决训练过慢的问题
 
 9999. 参考dino.txt 拼接cls token和patch tokens (deprecate)
 这是一个非常敏锐且极具启发性的问题。思考将下游的成功经验反推回上游的预训练（Pre-training）阶段，正是做学术研究（尤其是探索基础模型架构时）非常好的直觉。直接回答你的问题：在代码实现上完全可以，但在自监督学习（SSL）的优化逻辑和物理意义上，这样做不仅可能收益甚微，甚至会破坏 DINO 系列模型最引以为傲的密集特征（Dense Features）质量。要理解这背后的深层原因，我们需要剖析多模态对齐（dino.txt）与纯视觉自监督（DINOv2）在**优化目标（Objective）和信息流动（Information Flow）**上的本质差异 。1. 为什么 dino.txt 需要 Concatenation Pooling？（跨模态的维度瓶颈）在 dino.txt 中，模型需要将一幅图像（包含全局概念和大量局部细节）对齐到一段自然语言文本上。文本编码器输出的是一个单一的 $1D$ 向量（文本的全局语义）。

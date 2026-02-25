@@ -132,6 +132,8 @@ class OperatorGroupedBatchSampler(Sampler[list[int]]):
 
             if len(batch) < self.batch_size and not self.drop_last:
                 yield batch
+            elif len(batch) == self.batch_size:
+                yield batch
 
 
 class MultiSourceGroupedBatchSampler(Sampler[list[int]]):

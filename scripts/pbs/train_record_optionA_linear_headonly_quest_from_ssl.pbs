@@ -1,0 +1,41 @@
+#!/bin/bash
+#PBS -P CFP01-SF-009
+#PBS -j oe
+#PBS -k oed
+#PBS -N rec-lin-qhft
+#PBS -l select=1:ngpus=1:ncpus=12:mem=225gb
+#PBS -l walltime=12:00:00
+
+set -eo pipefail
+cd "$PBS_O_WORKDIR"
+source ~/.bashrc
+source scripts/pbs/env.pbs.sh
+set -u
+
+# Task:
+#   Freeze student backbone (and other heads), train quest_head only on linear-forward record mode.
+#   Intended to start from an SSL-only checkpoint produced by train_record_optionA_linear_ssl_only.pbs.
+
+SSL_CKPT="${SSL_CKPT:-/scratch/e1583532/nano_dino/checkpoints/record_optionA_linear_ssl_only_bs2048_steps20000/latest.pt}"
+
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.train.train \
+  data=weno_linear_forward \
+  patch=x_window8 \
+  views=dino_pde \
+  views.local_views=1 \
+  experiment.name=record_optionA_linear_ssl_probe_headonly \
+  logging.group=record_optionA_linear_ssl_probe_headonly \
+  logging.run_name=record_optionA_linear_ssl_probe_headonly_bs2048_steps5000 \
+  train.init_checkpoint_path="${SSL_CKPT}" \
+  train.finetune_mode=head_only_quest \
+  train.head_only_reset_quest_head=true \
+  loss.episode_dino_weight=0.0 \
+  loss.operator_dino_weight=0.0 \
+  loss.patch_ibot_weight=0.0 \
+  loss.patch_mask_sample_probability=0.0 \
+  loss.use_icon_supervised=true \
+  loss.icon_sup_weight=1.0 \
+  train.max_steps=5000 \
+  train.save_every_steps=1000 \
+  train.checkpoint_dir=/scratch/e1583532/nano_dino/checkpoints/record_optionA_linear_ssl_probe_headonly_bs2048_steps5000 \
+  "$@"

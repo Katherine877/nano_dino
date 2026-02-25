@@ -1,0 +1,42 @@
+defaults:
+  - data: weno_linear_forward
+  - patch: x_window8
+  - views: dino_pde
+  - model: patch_transformer_small
+  - loss: joint_default
+  - logging: wandb
+  - train: runtime
+  - _self_
+
+experiment:
+  name: icondino_probe_global_mlp_train
+
+probe:
+  seed: 42
+  # Default to strict pair-only SSL checkpoint (teacher backbone frozen for probe)
+  ssl_checkpoint_path: ${oc.env:ICON_CKPT_ROOT,./checkpoints}/record_optionA_linear_ssl_only_paironly_strict_bs2048_steps20000/latest.pt
+  output_dir: ${oc.env:ICON_OUTPUT_ROOT,./outputs}/probe/global_mlp
+  train_demo_num: ${data.demo_num}
+  train_sample_demo_num: ${data.demo_num}
+  valid_demo_num: ${data.demo_num}
+  valid_sample_demo_num: ${data.demo_num}
+  train_batch_size: 512
+  valid_batch_size: 512
+  num_workers: 0
+  train_steps: 12500
+  global_view_index: 0
+  # Fixed for MLP probe grid (user-specified grid omits n_last_blocks); still configurable.
+  n_last_blocks: 2
+  mlp_hidden_dim_mult: 2.0
+  grid:
+    learning_rates: [0.0001, 0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5]
+    mlp_layers: [1, 2, 3]
+    use_avg_patchpool_concat: [false, true]
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  job:
+    chdir: false
+

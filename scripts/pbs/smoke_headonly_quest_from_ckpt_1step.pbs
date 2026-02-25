@@ -1,0 +1,39 @@
+#!/bin/bash
+#PBS -P CFP01-SF-009
+#PBS -j oe
+#PBS -k oed
+#PBS -N smoke-qhft
+#PBS -l select=1:ngpus=1:ncpus=4:mem=32gb
+#PBS -l walltime=01:00:00
+
+set -eo pipefail
+cd "$PBS_O_WORKDIR"
+source ~/.bashrc
+source scripts/pbs/env.pbs.sh
+set -u
+
+INIT_CKPT="${INIT_CKPT:-/scratch/e1583532/nano_dino/checkpoints/record_bigbatch_sched_sinkhorn_bs2048/latest.pt}"
+
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.train.train \
+  logging=disabled \
+  train.max_steps=1 \
+  train.run_valid_smoke=false \
+  data=weno_linear_forward \
+  data.train_glob=/scratch/e1583532/data/data_weno_linear/valid_consv_cubic_forward_stride200_10.h5 \
+  data.valid_glob=/scratch/e1583532/data/data_weno_linear/valid_consv_cubic_forward_stride200_10.h5 \
+  data.batch_size=2 \
+  data.valid_batch_size=2 \
+  data.num_workers=0 \
+  patch=x_window8 \
+  views.global_views=2 \
+  views.local_views=0 \
+  train.init_checkpoint_path="${INIT_CKPT}" \
+  train.finetune_mode=head_only_quest \
+  train.head_only_reset_quest_head=true \
+  loss.episode_dino_weight=0.0 \
+  loss.operator_dino_weight=0.0 \
+  loss.patch_ibot_weight=0.0 \
+  loss.patch_mask_sample_probability=0.0 \
+  loss.use_icon_supervised=true \
+  loss.icon_sup_weight=1.0 \
+  experiment.name=smoke_headonly_quest_1step

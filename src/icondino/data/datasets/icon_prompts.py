@@ -41,6 +41,7 @@ class IconPromptDataset(Dataset):
         self.demo_num = int(cfg.get("demo_num", 5))
         self.sample_demo_num = int(cfg.get("sample_demo_num", self.demo_num))
         self.quest_num = int(cfg.get("quest_num", 1))
+        self.ssl_pair_only = bool(cfg.get("ssl_pair_only", False))
         if self.quest_num != 1:
             raise ValueError("Phase-1 implementation supports quest_num=1")
         if self.sample_demo_num < self.demo_num:
@@ -106,24 +107,22 @@ class IconPromptDataset(Dataset):
         qoi_v = np.asarray(g["qoi_v"][()], dtype=np.float32)
 
         n_pairs = cond_k.shape[0]
-        if n_pairs < self.sample_demo_num + self.quest_num:
+        required_pairs = self.sample_demo_num + (0 if self.ssl_pair_only else self.quest_num)
+        if n_pairs < required_pairs:
             raise RuntimeError(
-                f"Not enough pairs ({n_pairs}) for sample_demo_num={self.sample_demo_num}, quest_num={self.quest_num}"
+                f"Not enough pairs ({n_pairs}) for sample_demo_num={self.sample_demo_num}, "
+                f"quest_num={0 if self.ssl_pair_only else self.quest_num}"
             )
         perm = self._rng.permutation(n_pairs)
         sampled_demo_idx = perm[: self.sample_demo_num]
         demo_idx = sampled_demo_idx[: self.demo_num]
-        quest_idx = perm[self.sample_demo_num : self.sample_demo_num + self.quest_num]
+        quest_idx = None if self.ssl_pair_only else perm[self.sample_demo_num : self.sample_demo_num + self.quest_num]
 
         episode = {
             "demo_cond_k": cond_k[demo_idx],
             "demo_cond_v": cond_v[demo_idx],
             "demo_qoi_k": qoi_k[demo_idx],
             "demo_qoi_v": qoi_v[demo_idx],
-            "quest_cond_k": cond_k[quest_idx],
-            "quest_cond_v": cond_v[quest_idx],
-            "quest_qoi_k": qoi_k[quest_idx],
-            "quest_qoi_v": qoi_v[quest_idx],
             "x_points": int(cond_k.shape[1]),
             "metadata": {
                 "equation": equation,
@@ -136,10 +135,20 @@ class IconPromptDataset(Dataset):
                 "source_id": self.source_id,
                 "demo_num": self.demo_num,
                 "sample_demo_num": self.sample_demo_num,
+                "ssl_pair_only": self.ssl_pair_only,
                 "file_path": rec.file_path,
                 "group_name": rec.group_name,
             },
         }
+        if quest_idx is not None:
+            episode.update(
+                {
+                    "quest_cond_k": cond_k[quest_idx],
+                    "quest_cond_v": cond_v[quest_idx],
+                    "quest_qoi_k": qoi_k[quest_idx],
+                    "quest_qoi_v": qoi_v[quest_idx],
+                }
+            )
         return self.view_transform(episode, rng=self._rng)
 
     def get_group_keys_by_index(self, group_by: str = "eqn_id") -> list[str]:

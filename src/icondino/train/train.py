@@ -348,6 +348,60 @@ def save_checkpoint(model, optimizer, cfg: DictConfig, step: int) -> str:
     return str(ckpt_path)
 
 
+def _reset_module_parameters(module: torch.nn.Module) -> None:
+    reset_fn = getattr(module, "reset_parameters", None)
+    if callable(reset_fn):
+        reset_fn()
+    for sub in module.children():
+        _reset_module_parameters(sub)
+
+
+def _load_init_checkpoint_if_configured(model, cfg: DictConfig, device: torch.device) -> int | None:
+    ckpt_path_cfg = cfg.train.get("init_checkpoint_path", None)
+    if ckpt_path_cfg in (None, "", "null"):
+        return None
+    ckpt_path = Path(str(ckpt_path_cfg))
+    if not ckpt_path.exists():
+        raise FileNotFoundError(f"train.init_checkpoint_path not found: {ckpt_path}")
+    payload = torch.load(ckpt_path, map_location=device)
+    model.student.load_state_dict(payload["student"])
+    if bool(cfg.train.get("init_checkpoint_load_teacher", True)) and "teacher" in payload:
+        model.teacher.load_state_dict(payload["teacher"])
+    else:
+        model.teacher.load_state_dict(model.student.state_dict(), strict=False)
+    loaded_step = payload.get("step")
+    print(f"[train] initialized from checkpoint: {ckpt_path} (step={loaded_step})")
+    return int(loaded_step) if loaded_step is not None else None
+
+
+def _configure_finetune_mode(model, cfg: DictConfig) -> None:
+    mode = str(cfg.train.get("finetune_mode", "full"))
+    if bool(cfg.train.get("freeze_student_quest_head", False)):
+        for p in model.student.quest_head.parameters():
+            p.requires_grad_(False)
+    if mode == "full":
+        return
+    if mode != "head_only_quest":
+        raise ValueError(f"Unsupported train.finetune_mode={mode}")
+
+    # Probe/finetune should start from the EMA teacher representation by default.
+    # We copy teacher -> student because the training/eval path uses `model.student`.
+    model.student.load_state_dict(model.teacher.state_dict(), strict=False)
+
+    for p in model.student.parameters():
+        p.requires_grad_(False)
+    if bool(cfg.train.get("head_only_reset_quest_head", False)):
+        _reset_module_parameters(model.student.quest_head)
+    for p in model.student.quest_head.parameters():
+        p.requires_grad_(True)
+
+
+def _count_trainable_student_params(model) -> tuple[int, int]:
+    trainable = sum(p.numel() for p in model.student.parameters() if p.requires_grad)
+    total = sum(p.numel() for p in model.student.parameters())
+    return int(trainable), int(total)
+
+
 @hydra.main(version_base=None, config_path="../../../configs", config_name="icondino_train")
 def main(cfg: DictConfig) -> None:
     print(OmegaConf.to_yaml(cfg))
@@ -385,6 +439,10 @@ def main(cfg: DictConfig) -> None:
         print(f"[train] valid batches = {len(valid_loader)}")
 
         model = build_model(cfg).to(device)
+        _load_init_checkpoint_if_configured(model, cfg, device)
+        _configure_finetune_mode(model, cfg)
+        n_trainable, n_total = _count_trainable_student_params(model)
+        print(f"[train] student trainable params: {n_trainable}/{n_total} ({(n_trainable / max(n_total, 1)):.2%})")
         optimizer = build_optimizer(model, cfg)
 
         grad_clip = float(cfg.train.grad_clip_norm)
@@ -398,6 +456,13 @@ def main(cfg: DictConfig) -> None:
         train_batch_sampler = getattr(train_loader, "batch_sampler", None)
         last_runtime_source_weights: dict[str, float] | None = None
         model.train()
+        ssl_losses_active = any(
+            [
+                float(cfg.loss.get("episode_dino_weight", 0.0)) > 0.0,
+                float(cfg.loss.get("operator_dino_weight", 0.0)) > 0.0,
+                float(cfg.loss.get("patch_ibot_weight", 0.0)) > 0.0,
+            ]
+        )
 
         for step in range(1, max_steps + 1):
             current_runtime_source_weights = None
@@ -434,7 +499,12 @@ def main(cfg: DictConfig) -> None:
                 torch.nn.utils.clip_grad_norm_(model.student.parameters(), grad_clip)
             optimizer.step()
             ema_momentum = teacher_momentum_at_step(cfg, step, max_steps, curriculum_stages=curriculum_stages)
-            model.update_teacher(ema_momentum)
+            if ssl_losses_active:
+                model.update_teacher(ema_momentum)
+            elif str(cfg.train.get("finetune_mode", "full")) == "head_only_quest":
+                # Keep EMA teacher and student identical on the trained quest head so
+                # downstream eval can stay teacher-based (DINO-style) in head-only probe runs.
+                model.teacher.quest_head.load_state_dict(model.student.quest_head.state_dict())
 
             if step % log_every == 0 or step == 1 or step == max_steps:
                 metrics = {k: float(v.detach().cpu().item()) for k, v in loss_dict.items()}
