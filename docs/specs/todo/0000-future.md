@@ -9,7 +9,7 @@
 
 5. Find inspiration from swav
 
-6. projection head?
+6. projection head? （代码已改，还没跑实验）
 
 7. 混合精度
 

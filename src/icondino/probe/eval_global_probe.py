@@ -18,6 +18,7 @@ from icondino.probe.common import (
     maybe_slice_demo_prefix,
 )
 from icondino.train.train import choose_device, move_to_device, set_seed
+from icondino.utils.amp_utils import autocast_context, normalize_mixed_precision
 from icondino.utils.wandb_utils import init_wandb_if_enabled, wandb_finish, wandb_log
 
 
@@ -36,7 +37,9 @@ def main(cfg: DictConfig) -> None:
     print(OmegaConf.to_yaml(cfg))
     set_seed(int(cfg.eval.seed))
     device = choose_device(cfg)
+    mp_mode = normalize_mixed_precision(str(cfg.eval.get("mixed_precision", cfg.train.get("mixed_precision", "none"))))
     print(f"[probe-global-eval] device={device}")
+    print(f"[probe-global-eval] mixed_precision={mp_mode}")
 
     probe_payload = load_probe_checkpoint(cfg.probe.probe_checkpoint_path, device)
     feature_spec = ProbeFeatureSpec(
@@ -70,23 +73,24 @@ def main(cfg: DictConfig) -> None:
                 full = batch["teacher_global"]
                 for demos in range(max_demo + 1):
                     sliced = maybe_slice_demo_prefix(full, demos)
-                    lt = extract_teacher_tokens_by_layer(
-                        backbone,
-                        view_batch=sliced,
-                        stride_values=stride_vals,
-                        n_last_blocks=feature_spec.n_last_blocks,
-                    )
-                    feat = build_global_probe_features(
-                        lt,
-                        feature_spec=feature_spec,
-                        global_view_index=int(cfg.probe.global_view_index),
-                    )
-                    tgt_curve, valid_curve = global_probe_targets(
-                        sliced,
-                        patch_window_stride=int(cfg.patch.window_stride),
-                        global_view_index=int(cfg.probe.global_view_index),
-                    )
-                    pred_curve = probe(feat).view_as(tgt_curve)
+                    with autocast_context(device, mp_mode):
+                        lt = extract_teacher_tokens_by_layer(
+                            backbone,
+                            view_batch=sliced,
+                            stride_values=stride_vals,
+                            n_last_blocks=feature_spec.n_last_blocks,
+                        )
+                        feat = build_global_probe_features(
+                            lt,
+                            feature_spec=feature_spec,
+                            global_view_index=int(cfg.probe.global_view_index),
+                        )
+                        tgt_curve, valid_curve = global_probe_targets(
+                            sliced,
+                            patch_window_stride=int(cfg.patch.window_stride),
+                            global_view_index=int(cfg.probe.global_view_index),
+                        )
+                        pred_curve = probe(feat).view_as(tgt_curve)
                     diff2 = (pred_curve - tgt_curve) ** 2
                     masked = diff2[valid_curve]
                     results[demos]["sq_sum"] += float(masked.sum().item())
@@ -131,4 +135,3 @@ def main(cfg: DictConfig) -> None:
 
 if __name__ == "__main__":
     main()
-

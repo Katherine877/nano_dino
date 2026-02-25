@@ -14,6 +14,14 @@ use_stride_embedding: true
 
 heads:
   proj_hidden_dim: 384
+  # SSL heads (episode/operator/patch): DINO-style n-layer MLP -> L2 norm -> linear prototypes.
+  # Set ssl_head_type=legacy_mlp to load older checkpoints trained before this change.
+  ssl_head_type: dino_mlp_l2_linear  # dino_mlp_l2_linear | legacy_mlp
+  ssl_head_nlayers: 3
+  ssl_head_hidden_dim: 384
+  ssl_head_bottleneck_dim: 256
+  ssl_head_l2_norm: true
+  ssl_head_linear_bias: false
   episode_prototypes: 512
   operator_prototypes: 512
   patch_prototypes: 512

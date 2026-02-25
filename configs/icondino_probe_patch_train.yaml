@@ -13,6 +13,7 @@ experiment:
 
 probe:
   seed: 42
+  mixed_precision: ${train.mixed_precision}
   ssl_checkpoint_path: ${oc.env:ICON_CKPT_ROOT,./checkpoints}/record_optionA_linear_ssl_only_paironly_strict_bs2048_steps20000/latest.pt
   output_dir: ${oc.env:ICON_OUTPUT_ROOT,./outputs}/probe/patch
   train_demo_num: ${data.demo_num}
@@ -36,4 +37,3 @@ hydra:
   output_subdir: null
   job:
     chdir: false
-

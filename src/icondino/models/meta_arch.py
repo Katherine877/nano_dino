@@ -16,6 +16,13 @@ from icondino.losses.dino_ibot import (
 from .icon.icon_model import IconModel
 
 
+def _autocast_disabled_ctx(device: torch.device):
+    if device.type == "cuda":
+        return torch.autocast(device_type="cuda", enabled=False)
+    # For CPU / other backends this returns a no-op-style disabled autocast context.
+    return torch.autocast(device_type=device.type, enabled=False)
+
+
 @dataclass
 class LossWeights:
     episode_dino: float
@@ -141,26 +148,30 @@ class IconMetaArch(nn.Module):
 
         if self.teacher_target_mode == "centering":
             with torch.no_grad():
-                update_center_ema(self.episode_center, teacher_out.episode_logits, self.center_momentum)
-                if self.loss_weights.operator_dino > 0:
-                    update_center_ema(self.operator_center, teacher_out.operator_logits, self.center_momentum)
-                eligible_mask = batch["teacher_global"]["eligible_mask"]
-                if torch.any(eligible_mask):
-                    update_center_ema(self.patch_center, teacher_out.patch_logits[eligible_mask], self.center_momentum)
+                # Center updates are numerically sensitive; keep them in FP32 under AMP.
+                with _autocast_disabled_ctx(teacher_out.episode_logits.device):
+                    update_center_ema(self.episode_center, teacher_out.episode_logits, self.center_momentum)
+                    if self.loss_weights.operator_dino > 0:
+                        update_center_ema(self.operator_center, teacher_out.operator_logits, self.center_momentum)
+                    eligible_mask = batch["teacher_global"]["eligible_mask"]
+                    if torch.any(eligible_mask):
+                        update_center_ema(self.patch_center, teacher_out.patch_logits[eligible_mask], self.center_momentum)
 
         if return_aux:
             return total, losses, aux
         return total, losses
 
     def _teacher_probs(self, teacher_logits: torch.Tensor, center: torch.Tensor, teacher_temp: float) -> torch.Tensor:
-        if self.teacher_target_mode == "centering":
-            center_shape = (1,) * (teacher_logits.ndim - 1) + (-1,)
-            return teacher_probs_with_center(teacher_logits, center.view(*center_shape), teacher_temp)
-        return teacher_probs_with_sinkhorn(
-            teacher_logits,
-            teacher_temp=teacher_temp,
-            n_iterations=self.sinkhorn_iterations,
-        )
+        # Teacher-target formation (softmax / Sinkhorn) is kept in FP32 under AMP.
+        with _autocast_disabled_ctx(teacher_logits.device):
+            if self.teacher_target_mode == "centering":
+                center_shape = (1,) * (teacher_logits.ndim - 1) + (-1,)
+                return teacher_probs_with_center(teacher_logits, center.view(*center_shape), teacher_temp)
+            return teacher_probs_with_sinkhorn(
+                teacher_logits,
+                teacher_temp=teacher_temp,
+                n_iterations=self.sinkhorn_iterations,
+            )
 
     def _dino_cls_loss(
         self,

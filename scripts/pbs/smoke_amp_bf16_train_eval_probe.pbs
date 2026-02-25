@@ -1,0 +1,67 @@
+#!/bin/bash
+#PBS -P CFP01-SF-009
+#PBS -j oe
+#PBS -k oed
+#PBS -N amp-smoke
+#PBS -l select=1:ngpus=1:ncpus=12:mem=64gb
+#PBS -l walltime=00:45:00
+
+set -eo pipefail
+cd "$PBS_O_WORKDIR"
+source ~/.bashrc
+source scripts/pbs/env.pbs.sh
+set -u
+
+# Short GPU smoke for AMP BF16 paths:
+# 1) train loop (1 step) with BF16 autocast
+# 2) eval loop (demo_num=0) with BF16 autocast, using existing legacy-head checkpoint
+# 3) global MLP probe train (1 candidate, 1 step) with BF16 autocast, using existing legacy-head SSL checkpoint
+
+TMP_CKPT_DIR=/scratch/e1583532/nano_dino/checkpoints/smoke_amp_bf16_train_$$
+TMP_PROBE_DIR=/scratch/e1583532/nano_dino/outputs/probe/smoke_amp_bf16_global_mlp_$$
+
+echo "[smoke] train bf16"
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.train.train \
+  logging=disabled \
+  data=weno_linear_forward \
+  patch=x_window8 \
+  views=dino_pde \
+  train.max_steps=1 \
+  train.log_every=1 \
+  train.mixed_precision=bf16 \
+  train.checkpoint_dir="${TMP_CKPT_DIR}" \
+  train.run_valid_smoke=true \
+  train.save_every_steps=0 \
+  train.save_final_checkpoint=true
+
+echo "[smoke] eval bf16 (legacy ssl head ckpt)"
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.eval.run_eval \
+  logging=disabled \
+  data=weno_linear_forward \
+  patch=x_window8 \
+  views=dino_pde \
+  model.heads.ssl_head_type=legacy_mlp \
+  eval.checkpoint_path=/scratch/e1583532/nano_dino/checkpoints/record_bigbatch_sched_sinkhorn_bs2048/latest.pt \
+  eval.demo_num_max=0 \
+  eval.batch_size=16 \
+  eval.mixed_precision=bf16
+
+echo "[smoke] global MLP probe train bf16 (1 candidate x 1 step, legacy ssl head ckpt)"
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.probe.train_global_mlp_probe \
+  logging=disabled \
+  data=weno_linear_forward \
+  patch=x_window8 \
+  views=dino_pde \
+  model.heads.ssl_head_type=legacy_mlp \
+  probe.mixed_precision=bf16 \
+  probe.ssl_checkpoint_path=/scratch/e1583532/nano_dino/checkpoints/record_optionA_linear_ssl_only_paironly_strict_bs2048_steps20000/latest.pt \
+  probe.output_dir="${TMP_PROBE_DIR}" \
+  probe.train_batch_size=32 \
+  probe.valid_batch_size=32 \
+  probe.num_workers=0 \
+  probe.train_steps=1 \
+  probe.grid.learning_rates=[0.001] \
+  probe.grid.mlp_layers=[2] \
+  probe.grid.use_avg_patchpool_concat=[false]
+
+echo "[smoke] done"

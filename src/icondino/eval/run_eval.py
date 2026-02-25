@@ -14,6 +14,7 @@ from icondino.data.transforms.icon_views import ROLE_IDS
 from icondino.eval.icon_metrics import rmse
 from icondino.models.meta_arch import IconMetaArch
 from icondino.train.train import choose_device, move_to_device, set_seed
+from icondino.utils.amp_utils import autocast_context, normalize_mixed_precision
 from icondino.utils.wandb_utils import init_wandb_if_enabled, wandb_finish, wandb_log
 
 
@@ -125,10 +126,17 @@ def _eval_inference_network_name(cfg: DictConfig) -> str:
     return name
 
 
+def _eval_mixed_precision_mode(cfg: DictConfig) -> str:
+    raw = cfg.eval.get("mixed_precision", cfg.train.get("mixed_precision", "none"))
+    return normalize_mixed_precision(str(raw))
+
+
 def _forward_eval_predictor(model: IconMetaArch, cfg: DictConfig, view_batch, stride_vals):
     net_name = _eval_inference_network_name(cfg)
     net = model.teacher if net_name == "teacher" else model.student
-    return net.forward_views(view_batch, stride_values=stride_vals)
+    device = stride_vals.device if torch.is_tensor(stride_vals) else next(net.parameters()).device
+    with autocast_context(device, _eval_mixed_precision_mode(cfg)):
+        return net.forward_views(view_batch, stride_values=stride_vals)
 
 
 def evaluate_loss_monitor_by_source(
@@ -136,6 +144,7 @@ def evaluate_loss_monitor_by_source(
     loader,
     device: torch.device,
     teacher_temp: float,
+    cfg: DictConfig,
 ) -> tuple[dict[str, float], dict[str, dict[str, float]]]:
     """Aggregate eval losses overall and by source on the given loader.
 
@@ -152,7 +161,8 @@ def evaluate_loss_monitor_by_source(
     with torch.no_grad():
         for batch in loader:
             batch = move_to_device(batch, device)
-            _, loss_dict = model.compute_losses(batch, teacher_temp=teacher_temp)
+            with autocast_context(device, _eval_mixed_precision_mode(cfg)):
+                _, loss_dict = model.compute_losses(batch, teacher_temp=teacher_temp)
             bsz = int(batch["metadata"]["data_time_stride"].shape[0])
             overall_count += bsz
             for name, val in loss_dict.items():
@@ -164,7 +174,8 @@ def evaluate_loss_monitor_by_source(
                 idx_by_src.setdefault(src, []).append(i)
             for src, idxs in idx_by_src.items():
                 sub_batch = _slice_batch_rows(batch, idxs)
-                _, sub_loss_dict = model.compute_losses(sub_batch, teacher_temp=teacher_temp)
+                with autocast_context(device, _eval_mixed_precision_mode(cfg)):
+                    _, sub_loss_dict = model.compute_losses(sub_batch, teacher_temp=teacher_temp)
                 per_source_count[src] = per_source_count.get(src, 0) + len(idxs)
                 slot = per_source_sum.setdefault(src, {})
                 for name, val in sub_loss_dict.items():
@@ -323,7 +334,9 @@ def main(cfg: DictConfig) -> None:
     print(OmegaConf.to_yaml(cfg))
     set_seed(int(cfg.eval.seed))
     device = choose_device(cfg)
+    mp_mode = _eval_mixed_precision_mode(cfg)
     print(f"[eval] device={device}")
+    print(f"[eval] mixed_precision={mp_mode}")
     ckpt_path = Path(str(cfg.eval.checkpoint_path))
     wandb_run = init_wandb_if_enabled(cfg, default_job_type="eval", run_name_suffix=ckpt_path.stem)
 
@@ -352,6 +365,7 @@ def main(cfg: DictConfig) -> None:
             loader=loss_loader,
             device=device,
             teacher_temp=eval_teacher_temp,
+            cfg=cfg,
         )
         if eval_loss_overall:
             print(

@@ -1,0 +1,29 @@
+#!/bin/bash
+#PBS -P CFP01-SF-009
+#PBS -j oe
+#PBS -k oed
+#PBS -N lin-mlpevl
+#PBS -l select=1:ngpus=1:ncpus=4:mem=48gb
+#PBS -l walltime=08:00:00
+
+set -eo pipefail
+cd "$PBS_O_WORKDIR"
+source ~/.bashrc
+source scripts/pbs/env.pbs.sh
+set -u
+
+# Task:
+#   Evaluate the best global MLP probe (selected by val RMSE) with demo_num sweep 0..5.
+#   Teacher backbone inference is used inside the probe eval pipeline.
+
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.probe.eval_global_mlp_probe \
+  data=weno_linear_forward \
+  patch=x_window8 \
+  views=dino_pde \
+  experiment.name=record_optionA_linear_paironly_ssl_global_mlp_probe_eval \
+  logging.group=record_optionA_linear_paironly_ssl_global_mlp_probe \
+  logging.run_name=record_optionA_linear_paironly_ssl_global_mlp_probe_eval_demo0to5 \
+  probe.probe_checkpoint_path=/scratch/e1583532/nano_dino/outputs/probe/record_optionA_linear_paironly_ssl_global_mlp/best_global_mlp_probe.pt \
+  eval.demo_num_max=5 \
+  eval.sample_demo_num=5 \
+  "$@"

@@ -5,9 +5,10 @@ from typing import Any
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 
-class MLPHead(nn.Module):
+class RegressionMLPHead(nn.Module):
     def __init__(self, in_dim: int, hidden_dim: int, out_dim: int):
         super().__init__()
         self.net = nn.Sequential(
@@ -18,6 +19,41 @@ class MLPHead(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.net(x)
+
+
+class DINOProjectionHead(nn.Module):
+    """DINO-style head: n-layer MLP -> L2 normalize -> linear prototypes."""
+
+    def __init__(
+        self,
+        in_dim: int,
+        hidden_dim: int,
+        bottleneck_dim: int,
+        out_dim: int,
+        n_layers: int = 3,
+        l2_norm: bool = True,
+        linear_bias: bool = False,
+    ):
+        super().__init__()
+        n_layers = max(1, int(n_layers))
+        self.l2_norm = bool(l2_norm)
+
+        if n_layers == 1:
+            self.mlp = nn.Linear(in_dim, bottleneck_dim)
+        else:
+            layers: list[nn.Module] = [nn.Linear(in_dim, hidden_dim), nn.GELU()]
+            for _ in range(n_layers - 2):
+                layers.extend([nn.Linear(hidden_dim, hidden_dim), nn.GELU()])
+            layers.append(nn.Linear(hidden_dim, bottleneck_dim))
+            self.mlp = nn.Sequential(*layers)
+
+        self.prototypes = nn.Linear(bottleneck_dim, out_dim, bias=bool(linear_bias))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.mlp(x)
+        if self.l2_norm:
+            x = F.normalize(x, p=2, dim=-1)
+        return self.prototypes(x)
 
 
 @dataclass
@@ -102,10 +138,32 @@ class IconModel(nn.Module):
 
         head_cfg = model_cfg.get("heads", {})
         proj_hidden = int(head_cfg.get("proj_hidden_dim", self.d_model * 2))
-        self.episode_head = MLPHead(self.d_model, proj_hidden, int(head_cfg.get("episode_prototypes", 1024)))
-        self.operator_head = MLPHead(self.d_model, proj_hidden, int(head_cfg.get("operator_prototypes", 1024)))
-        self.patch_head = MLPHead(self.d_model, proj_hidden, int(head_cfg.get("patch_prototypes", 1024)))
-        self.quest_head = MLPHead(self.d_model, proj_hidden, self.window_size * self.value_dim)
+        ssl_head_type = str(head_cfg.get("ssl_head_type", "dino_mlp_l2_linear"))
+        ssl_head_nlayers = int(head_cfg.get("ssl_head_nlayers", 3))
+        ssl_head_hidden_dim = int(head_cfg.get("ssl_head_hidden_dim", proj_hidden))
+        ssl_head_bottleneck_dim = int(head_cfg.get("ssl_head_bottleneck_dim", self.d_model))
+        ssl_head_l2_norm = bool(head_cfg.get("ssl_head_l2_norm", True))
+        ssl_head_linear_bias = bool(head_cfg.get("ssl_head_linear_bias", False))
+
+        def make_ssl_head(out_dim: int) -> nn.Module:
+            if ssl_head_type == "legacy_mlp":
+                return RegressionMLPHead(self.d_model, proj_hidden, out_dim)
+            if ssl_head_type != "dino_mlp_l2_linear":
+                raise ValueError(f"Unsupported ssl_head_type={ssl_head_type}")
+            return DINOProjectionHead(
+                in_dim=self.d_model,
+                hidden_dim=ssl_head_hidden_dim,
+                bottleneck_dim=ssl_head_bottleneck_dim,
+                out_dim=out_dim,
+                n_layers=ssl_head_nlayers,
+                l2_norm=ssl_head_l2_norm,
+                linear_bias=ssl_head_linear_bias,
+            )
+
+        self.episode_head = make_ssl_head(int(head_cfg.get("episode_prototypes", 1024)))
+        self.operator_head = make_ssl_head(int(head_cfg.get("operator_prototypes", 1024)))
+        self.patch_head = make_ssl_head(int(head_cfg.get("patch_prototypes", 1024)))
+        self.quest_head = RegressionMLPHead(self.d_model, proj_hidden, self.window_size * self.value_dim)
 
         self._init_parameters()
 

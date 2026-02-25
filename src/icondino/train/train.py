@@ -12,6 +12,7 @@ import torch
 from omegaconf import DictConfig, OmegaConf
 
 from icondino.train.build import build_dataloaders, build_model, build_optimizer
+from icondino.utils.amp_utils import autocast_context, is_scaler_enabled, make_grad_scaler, normalize_mixed_precision
 from icondino.utils.wandb_utils import init_wandb_if_enabled, wandb_finish, wandb_log
 
 
@@ -444,6 +445,9 @@ def main(cfg: DictConfig) -> None:
         n_trainable, n_total = _count_trainable_student_params(model)
         print(f"[train] student trainable params: {n_trainable}/{n_total} ({(n_trainable / max(n_total, 1)):.2%})")
         optimizer = build_optimizer(model, cfg)
+        mp_mode = normalize_mixed_precision(str(cfg.train.get("mixed_precision", "none")))
+        scaler = make_grad_scaler(device, mp_mode)
+        print(f"[train] mixed_precision={mp_mode} grad_scaler_enabled={is_scaler_enabled(scaler)}")
 
         grad_clip = float(cfg.train.grad_clip_norm)
         log_every = int(cfg.train.log_every)
@@ -493,11 +497,20 @@ def main(cfg: DictConfig) -> None:
             for pg in optimizer.param_groups:
                 pg["lr"] = float(lr_now)
             teacher_temp = teacher_temp_at_step(cfg, step, max_steps)
-            total_loss, loss_dict, aux = model.compute_losses(batch, teacher_temp=teacher_temp, return_aux=True)
-            total_loss.backward()
-            if grad_clip > 0:
-                torch.nn.utils.clip_grad_norm_(model.student.parameters(), grad_clip)
-            optimizer.step()
+            with autocast_context(device, mp_mode):
+                total_loss, loss_dict, aux = model.compute_losses(batch, teacher_temp=teacher_temp, return_aux=True)
+            if is_scaler_enabled(scaler):
+                scaler.scale(total_loss).backward()
+                if grad_clip > 0:
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.student.parameters(), grad_clip)
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                total_loss.backward()
+                if grad_clip > 0:
+                    torch.nn.utils.clip_grad_norm_(model.student.parameters(), grad_clip)
+                optimizer.step()
             ema_momentum = teacher_momentum_at_step(cfg, step, max_steps, curriculum_stages=curriculum_stages)
             if ssl_losses_active:
                 model.update_teacher(ema_momentum)
@@ -538,7 +551,8 @@ def main(cfg: DictConfig) -> None:
                 batch = next(iter(valid_loader))
                 batch = move_to_device(batch, device)
                 final_teacher_temp = teacher_temp_at_step(cfg, max_steps, max_steps)
-                total_loss, loss_dict = model.compute_losses(batch, teacher_temp=final_teacher_temp)
+                with autocast_context(device, mp_mode):
+                    total_loss, loss_dict = model.compute_losses(batch, teacher_temp=final_teacher_temp)
                 metrics = {k: float(v.detach().cpu().item()) for k, v in loss_dict.items()}
                 metrics["total_loss"] = float(total_loss.detach().cpu().item())
                 metrics["teacher_temp"] = float(final_teacher_temp)

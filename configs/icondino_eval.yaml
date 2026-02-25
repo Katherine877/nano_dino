@@ -18,6 +18,8 @@ eval:
   checkpoint_path: ${oc.env:ICON_CKPT_ROOT,./checkpoints}/icondino/step_0000002.pt
   # DINO-style default: evaluate using EMA teacher network.
   inference_network: teacher  # teacher | student
+  # Eval AMP can be set independently; default follows train.mixed_precision.
+  mixed_precision: ${train.mixed_precision}
   demo_num_max: ${data.demo_num}
   sample_demo_num: ${data.demo_num}
   protocol: icon_tutorial_aligned

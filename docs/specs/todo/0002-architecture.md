@@ -178,6 +178,40 @@ Reason:
 - future compatibility with non-image modalities and variable-length contexts
 - easier to preserve ICON semantics than forcing a fake image layout
 
+### SSL Heads (Updated Implementation: DINO-style Projection Heads)
+
+Current implementation now uses **DINO-style heads** for the three SSL objectives:
+- `episode_head` (for `episode_dino_loss`)
+- `operator_head` (for `operator_dino_loss`)
+- `patch_head` (for `patch_ibot_loss`)
+
+Each of these heads is:
+- `n-layer MLP -> L2 norm -> linear(prototypes)`
+
+This is closer to DINO/DINOv2 than the earlier Phase-1 implementation (which used a simpler `Linear -> GELU -> Linear` head).
+
+Important separation:
+- `quest_head` is **not** changed to the DINO-style projection head.
+- `quest_head` remains a regression head used for PDE value prediction (`icon_sup_loss`), i.e. patch-level direct regression of `u`.
+
+Default SSL-head config (current code defaults)
+- `ssl_head_type = dino_mlp_l2_linear`
+- `ssl_head_nlayers = 3`
+- `ssl_head_hidden_dim = 384`
+- `ssl_head_bottleneck_dim = 256`
+- `ssl_head_l2_norm = true`
+- `ssl_head_linear_bias = false`
+
+Prototype output sizes (unchanged defaults)
+- `episode_prototypes = 512`
+- `operator_prototypes = 512`
+- `patch_prototypes = 512`
+
+Compatibility note (old checkpoints)
+- A backward-compatible option is retained:
+  - `ssl_head_type = legacy_mlp`
+- Use this when loading checkpoints trained before the DINO-style SSL head change (otherwise head-shape mismatch is expected).
+
 ### Patch Content Embedding vs Positional Embedding (Phase-1 Implementation Note)
 
 Current implementation does **not** use a single ViT-style image patch embed + sinusoidal PE.

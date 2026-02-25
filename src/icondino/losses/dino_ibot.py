@@ -8,7 +8,9 @@ def teacher_probs_with_center(
     center: torch.Tensor,
     teacher_temp: float,
 ) -> torch.Tensor:
-    return F.softmax((teacher_logits - center) / teacher_temp, dim=-1)
+    logits_f = teacher_logits.float()
+    center_f = center.float()
+    return F.softmax((logits_f - center_f) / float(teacher_temp), dim=-1)
 
 
 def teacher_probs_with_sinkhorn(
@@ -23,7 +25,7 @@ def teacher_probs_with_sinkhorn(
     This is a single-process variant (no distributed all-reduce).
     """
     if teacher_logits.numel() == 0:
-        return teacher_logits
+        return teacher_logits.float()
 
     orig_shape = teacher_logits.shape
     if teacher_logits.ndim < 2:
@@ -51,11 +53,11 @@ def teacher_probs_with_sinkhorn(
 
     q = q * float(b)
     out = q.t().reshape(orig_shape)  # [M, P] -> [..., P]
-    return out.to(dtype=teacher_logits.dtype)
+    return out.float()
 
 
 def student_log_probs(student_logits: torch.Tensor, student_temp: float) -> torch.Tensor:
-    return F.log_softmax(student_logits / student_temp, dim=-1)
+    return F.log_softmax(student_logits.float() / float(student_temp), dim=-1)
 
 
 def cross_entropy_from_probs(teacher_probs: torch.Tensor, student_log_probs: torch.Tensor) -> torch.Tensor:
@@ -64,5 +66,5 @@ def cross_entropy_from_probs(teacher_probs: torch.Tensor, student_log_probs: tor
 
 def update_center_ema(center: torch.Tensor, logits: torch.Tensor, momentum: float) -> None:
     # logits shape [..., P]
-    batch_center = logits.detach().mean(dim=tuple(range(logits.ndim - 1)), keepdim=False)
+    batch_center = logits.detach().float().mean(dim=tuple(range(logits.ndim - 1)), keepdim=False)
     center.mul_(momentum).add_(batch_center, alpha=1.0 - momentum)

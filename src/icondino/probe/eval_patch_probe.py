@@ -20,6 +20,7 @@ from icondino.probe.common import (
     rmse_from_curve,
 )
 from icondino.train.train import choose_device, move_to_device, set_seed
+from icondino.utils.amp_utils import autocast_context, normalize_mixed_precision
 from icondino.utils.wandb_utils import init_wandb_if_enabled, wandb_finish, wandb_log
 
 
@@ -38,7 +39,9 @@ def main(cfg: DictConfig) -> None:
     print(OmegaConf.to_yaml(cfg))
     set_seed(int(cfg.eval.seed))
     device = choose_device(cfg)
+    mp_mode = normalize_mixed_precision(str(cfg.eval.get("mixed_precision", cfg.train.get("mixed_precision", "none"))))
     print(f"[probe-patch-eval] device={device}")
+    print(f"[probe-patch-eval] mixed_precision={mp_mode}")
 
     probe_payload = load_probe_checkpoint(cfg.probe.probe_checkpoint_path, device)
     feature_spec = ProbeFeatureSpec(
@@ -75,20 +78,21 @@ def main(cfg: DictConfig) -> None:
                 full = batch["teacher_global"]
                 for demos in range(max_demo + 1):
                     sliced = maybe_slice_demo_prefix(full, demos)
-                    lt = extract_teacher_tokens_by_layer(
-                        backbone,
-                        view_batch=sliced,
-                        stride_values=stride_vals,
-                        n_last_blocks=feature_spec.n_last_blocks,
-                    )
-                    feat = build_patch_probe_features(
-                        lt,
-                        view_batch=sliced,
-                        feature_spec=feature_spec,
-                        global_view_index=int(cfg.probe.global_view_index),
-                    )
-                    tgt_patch, _ = patch_probe_targets(sliced, global_view_index=int(cfg.probe.global_view_index))
-                    pred_patch = probe(feat).view_as(tgt_patch)
+                    with autocast_context(device, mp_mode):
+                        lt = extract_teacher_tokens_by_layer(
+                            backbone,
+                            view_batch=sliced,
+                            stride_values=stride_vals,
+                            n_last_blocks=feature_spec.n_last_blocks,
+                        )
+                        feat = build_patch_probe_features(
+                            lt,
+                            view_batch=sliced,
+                            feature_spec=feature_spec,
+                            global_view_index=int(cfg.probe.global_view_index),
+                        )
+                        tgt_patch, _ = patch_probe_targets(sliced, global_view_index=int(cfg.probe.global_view_index))
+                        pred_patch = probe(feat).view_as(tgt_patch)
                     view0 = {k: v[:, int(cfg.probe.global_view_index)] for k, v in sliced.items()}
                     pred_curve, tgt_curve, valid_curve = reconstruct_quest_curve_from_patch_values(
                         pred_patch,
@@ -139,4 +143,3 @@ def main(cfg: DictConfig) -> None:
 
 if __name__ == "__main__":
     main()
-

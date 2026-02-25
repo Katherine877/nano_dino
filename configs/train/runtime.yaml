@@ -1,5 +1,10 @@
 seed: 42
 device: auto
+# Mixed precision for training loop:
+# - none: FP32 (default, preserves previous behavior)
+# - bf16: CUDA autocast(bfloat16) without GradScaler (recommended on H100/H200)
+# - fp16: CUDA autocast(float16) with GradScaler
+mixed_precision: none  # none | bf16 | fp16
 max_steps: 2
 log_every: 1
 run_valid_smoke: true

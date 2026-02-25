@@ -17,6 +17,7 @@ probe:
 
 eval:
   seed: 42
+  mixed_precision: ${train.mixed_precision}
   batch_size: 128
   demo_num_max: ${data.demo_num}
   sample_demo_num: ${data.demo_num}
@@ -27,4 +28,3 @@ hydra:
   output_subdir: null
   job:
     chdir: false
-

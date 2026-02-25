@@ -23,6 +23,7 @@ from icondino.probe.common import (
     save_json,
 )
 from icondino.train.train import choose_device, move_to_device, set_seed
+from icondino.utils.amp_utils import autocast_context, is_scaler_enabled, make_grad_scaler, normalize_mixed_precision
 from icondino.utils.wandb_utils import init_wandb_if_enabled, wandb_finish, wandb_log
 
 
@@ -42,28 +43,31 @@ def _train_one_candidate(
     lr: float,
     train_steps: int,
     global_view_index: int,
+    mp_mode: str,
 ) -> tuple[nn.Linear, dict[str, float]]:
     # Infer dimensions from one batch.
     first_batch = move_to_device(next(iter(train_loader)), device)
     with torch.no_grad():
-        layer_tokens = extract_teacher_tokens_by_layer(
-            backbone_model,
-            view_batch=first_batch["teacher_global"],
-            stride_values=first_batch["metadata"]["data_time_stride"],
-            n_last_blocks=feature_spec.n_last_blocks,
-        )
-        feat = build_patch_probe_features(
-            layer_tokens,
-            view_batch=first_batch["teacher_global"],
-            feature_spec=feature_spec,
-            global_view_index=global_view_index,
-        )
-        tgt, _valid = patch_probe_targets(first_batch["teacher_global"], global_view_index=global_view_index)
+        with autocast_context(device, mp_mode):
+            layer_tokens = extract_teacher_tokens_by_layer(
+                backbone_model,
+                view_batch=first_batch["teacher_global"],
+                stride_values=first_batch["metadata"]["data_time_stride"],
+                n_last_blocks=feature_spec.n_last_blocks,
+            )
+            feat = build_patch_probe_features(
+                layer_tokens,
+                view_batch=first_batch["teacher_global"],
+                feature_spec=feature_spec,
+                global_view_index=global_view_index,
+            )
+            tgt, _valid = patch_probe_targets(first_batch["teacher_global"], global_view_index=global_view_index)
     in_dim = int(feat.shape[-1])
     out_dim = int(tgt.shape[-2] * tgt.shape[-1])  # W * value_dim
 
     probe = nn.Linear(in_dim, out_dim).to(device)
     opt = torch.optim.SGD(probe.parameters(), lr=float(lr), momentum=0.9)
+    scaler = make_grad_scaler(device, mp_mode)
     train_iter = _infinite_loader(train_loader)
 
     backbone_model.eval()
@@ -72,24 +76,31 @@ def _train_one_candidate(
     for _step in range(1, int(train_steps) + 1):
         batch = move_to_device(next(train_iter), device)
         with torch.no_grad():
-            layer_tokens = extract_teacher_tokens_by_layer(
-                backbone_model,
-                view_batch=batch["teacher_global"],
-                stride_values=batch["metadata"]["data_time_stride"],
-                n_last_blocks=feature_spec.n_last_blocks,
-            )
-            feat = build_patch_probe_features(
-                layer_tokens,
-                view_batch=batch["teacher_global"],
-                feature_spec=feature_spec,
-                global_view_index=global_view_index,
-            )  # [B,Nq,F]
-            tgt, valid = patch_probe_targets(batch["teacher_global"], global_view_index=global_view_index)
-        pred = probe(feat).view_as(tgt)
-        loss = quest_patch_mse(pred, tgt, valid)
+            with autocast_context(device, mp_mode):
+                layer_tokens = extract_teacher_tokens_by_layer(
+                    backbone_model,
+                    view_batch=batch["teacher_global"],
+                    stride_values=batch["metadata"]["data_time_stride"],
+                    n_last_blocks=feature_spec.n_last_blocks,
+                )
+                feat = build_patch_probe_features(
+                    layer_tokens,
+                    view_batch=batch["teacher_global"],
+                    feature_spec=feature_spec,
+                    global_view_index=global_view_index,
+                )  # [B,Nq,F]
+                tgt, valid = patch_probe_targets(batch["teacher_global"], global_view_index=global_view_index)
+        with autocast_context(device, mp_mode):
+            pred = probe(feat).view_as(tgt)
+            loss = quest_patch_mse(pred, tgt, valid)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
-        opt.step()
+        if is_scaler_enabled(scaler):
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
+        else:
+            loss.backward()
+            opt.step()
         last_train_loss = float(loss.detach().cpu().item())
 
     # Validate on full loader (RMSE in patch-space for model selection; eval script will do curve-space sweep).
@@ -99,20 +110,21 @@ def _train_one_candidate(
     with torch.no_grad():
         for batch in valid_loader:
             batch = move_to_device(batch, device)
-            layer_tokens = extract_teacher_tokens_by_layer(
-                backbone_model,
-                view_batch=batch["teacher_global"],
-                stride_values=batch["metadata"]["data_time_stride"],
-                n_last_blocks=feature_spec.n_last_blocks,
-            )
-            feat = build_patch_probe_features(
-                layer_tokens,
-                view_batch=batch["teacher_global"],
-                feature_spec=feature_spec,
-                global_view_index=global_view_index,
-            )
-            tgt, valid = patch_probe_targets(batch["teacher_global"], global_view_index=global_view_index)
-            pred = probe(feat).view_as(tgt)
+            with autocast_context(device, mp_mode):
+                layer_tokens = extract_teacher_tokens_by_layer(
+                    backbone_model,
+                    view_batch=batch["teacher_global"],
+                    stride_values=batch["metadata"]["data_time_stride"],
+                    n_last_blocks=feature_spec.n_last_blocks,
+                )
+                feat = build_patch_probe_features(
+                    layer_tokens,
+                    view_batch=batch["teacher_global"],
+                    feature_spec=feature_spec,
+                    global_view_index=global_view_index,
+                )
+                tgt, valid = patch_probe_targets(batch["teacher_global"], global_view_index=global_view_index)
+                pred = probe(feat).view_as(tgt)
             diff2 = (pred - tgt) ** 2
             masked = diff2[valid]
             sq_sum += float(masked.sum().item())
@@ -126,7 +138,9 @@ def main(cfg: DictConfig) -> None:
     print(OmegaConf.to_yaml(cfg))
     set_seed(int(cfg.probe.seed))
     device = choose_device(cfg)
+    mp_mode = normalize_mixed_precision(str(cfg.probe.get("mixed_precision", cfg.train.get("mixed_precision", "none"))))
     print(f"[probe-patch-train] device={device}")
+    print(f"[probe-patch-train] mixed_precision={mp_mode}")
 
     train_loader = build_probe_loader(
         cfg,
@@ -181,6 +195,7 @@ def main(cfg: DictConfig) -> None:
                     lr=lr,
                     train_steps=int(cfg.probe.train_steps),
                     global_view_index=int(cfg.probe.global_view_index),
+                    mp_mode=mp_mode,
                 )
                 entry = {
                     "n_last_blocks": int(spec.n_last_blocks),
@@ -244,4 +259,3 @@ def main(cfg: DictConfig) -> None:
 
 if __name__ == "__main__":
     main()
-
