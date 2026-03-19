@@ -1,0 +1,45 @@
+#!/bin/bash
+#PBS -P CFP01-SF-009
+#PBS -j oe
+#PBS -k oed
+#PBS -N lin-mlp1x
+#PBS -l select=1:ngpus=1:ncpus=12:mem=225gb
+#PBS -l walltime=24:00:00
+
+set -eo pipefail
+cd "$PBS_O_WORKDIR"
+source ~/.bashrc
+source scripts/pbs/env.pbs.sh
+set -u
+
+# Task:
+#   Train a GLOBAL MLP probe (single candidate, no lr grid) on frozen TEACHER backbone
+#   features from the STRICT pair-only SSL checkpoint (linear forward, record mode + Option A).
+#
+# Fixed structure (user-specified):
+#   - n_last_blocks = 1 (last layer only)
+#   - use_avg_patchpool_concat = true  (CLS + avgpool)
+#   - mlp_layers = 2
+#   - hidden_dim = 2 * in_dim  (via mlp_hidden_dim_mult=2.0)
+#   - out_dim = 100 (inferred from target curve length)
+#   - lr = 1e-2
+
+OUT_DIR=/scratch/e1583532/nano_dino/outputs/probe/record_optionA_linear_paironly_ssl_global_mlp_fixed_last1_clsavg_lr1e-2
+
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.probe.train_global_mlp_probe \
+  data=weno_linear_forward \
+  patch=x_window8 \
+  views=dino_pde \
+  model.heads.ssl_head_type=legacy_mlp \
+  experiment.name=record_optionA_linear_paironly_ssl_global_mlp_probe_fixed_last1_clsavg_lr1e-2_train \
+  logging.group=record_optionA_linear_paironly_ssl_global_mlp_probe_fixed \
+  logging.run_name=record_optionA_linear_paironly_ssl_global_mlp_last1_clsavg_mlp2_lr1e-2 \
+  probe.ssl_checkpoint_path=/scratch/e1583532/nano_dino/checkpoints/record_optionA_linear_ssl_only_paironly_strict_bs2048_steps20000/latest.pt \
+  probe.output_dir="${OUT_DIR}" \
+  probe.n_last_blocks=1 \
+  probe.mlp_hidden_dim_mult=2.0 \
+  'probe.grid.learning_rates=[0.01]' \
+  'probe.grid.mlp_layers=[2]' \
+  'probe.grid.use_avg_patchpool_concat=[true]' \
+  "$@"
+

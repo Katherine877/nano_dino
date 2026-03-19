@@ -52,6 +52,37 @@ class MLPProbe(nn.Module):
         return self.net(x)
 
 
+def _save_best_probe_ckpt(
+    *,
+    cfg: DictConfig,
+    out_dir: Path,
+    probe: nn.Module,
+    best_payload: dict[str, Any],
+    best_key: dict[str, Any],
+) -> Path:
+    ckpt_path = out_dir / str(cfg.probe.get("save_best_filename", "best_global_mlp_probe.pt"))
+    torch.save(
+        {
+            "probe_type": "global_mlp",
+            "ssl_checkpoint_path": str(cfg.probe.ssl_checkpoint_path),
+            "state_dict": probe.state_dict(),
+            "best_metrics": best_payload,
+            "feature_spec": {
+                "n_last_blocks": int(best_key["n_last_blocks"]),
+                "use_avg_patchpool_concat": bool(best_key["use_avg_patchpool_concat"]),
+            },
+            "probe_arch": {
+                "mlp_layers": int(best_key["mlp_layers"]),
+                "mlp_hidden_dim_mult": float(cfg.probe.mlp_hidden_dim_mult),
+            },
+            "lr": float(best_key["lr"]),
+            "patch": OmegaConf.to_container(cfg.patch, resolve=True),
+        },
+        ckpt_path,
+    )
+    return ckpt_path
+
+
 def _infinite_loader(loader):
     while True:
         for batch in loader:
@@ -280,29 +311,33 @@ def main(cfg: DictConfig) -> None:
                             "n_last_blocks": int(spec.n_last_blocks),
                             "use_avg_patchpool_concat": bool(use_avg),
                         }
+                        if bool(cfg.probe.get("save_best_on_improve", True)):
+                            ckpt_path = _save_best_probe_ckpt(
+                                cfg=cfg,
+                                out_dir=out_dir,
+                                probe=best_probe,
+                                best_payload=best_payload,
+                                best_key=best_key,
+                            )
+                            if bool(cfg.probe.get("save_grid_results_on_improve", True)):
+                                save_json(
+                                    out_dir / "grid_results.partial.json",
+                                    {"results": results, "best": best_payload, "best_key": best_key},
+                                )
+                            print(
+                                "[probe-global-mlp-train] "
+                                f"new best val_rmse={best_rmse:.6f} saved={ckpt_path}"
+                            )
 
         if best_probe is None or best_payload is None or best_key is None:
             raise RuntimeError("No MLP probe candidate was trained")
 
-        ckpt_path = out_dir / "best_global_mlp_probe.pt"
-        torch.save(
-            {
-                "probe_type": "global_mlp",
-                "ssl_checkpoint_path": str(cfg.probe.ssl_checkpoint_path),
-                "state_dict": best_probe.state_dict(),
-                "best_metrics": best_payload,
-                "feature_spec": {
-                    "n_last_blocks": int(best_key["n_last_blocks"]),
-                    "use_avg_patchpool_concat": bool(best_key["use_avg_patchpool_concat"]),
-                },
-                "probe_arch": {
-                    "mlp_layers": int(best_key["mlp_layers"]),
-                    "mlp_hidden_dim_mult": float(cfg.probe.mlp_hidden_dim_mult),
-                },
-                "lr": float(best_key["lr"]),
-                "patch": OmegaConf.to_container(cfg.patch, resolve=True),
-            },
-            ckpt_path,
+        ckpt_path = _save_best_probe_ckpt(
+            cfg=cfg,
+            out_dir=out_dir,
+            probe=best_probe,
+            best_payload=best_payload,
+            best_key=best_key,
         )
         save_json(out_dir / "grid_results.json", {"results": results, "best": best_payload, "best_key": best_key})
         print(f"[probe-global-mlp-train] best val_rmse={best_rmse:.6f} saved={ckpt_path}")

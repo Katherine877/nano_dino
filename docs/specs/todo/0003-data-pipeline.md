@@ -4,6 +4,60 @@
 
 Draft (implementation-aligned notes)
 
+## Content
+### `data_weno_cubic` structure
+
+`data_weno_cubic` has the same HDF5 layout as the `linear` datasets, but the conservation law is a true cubic family with `param = (a, b, c)` instead of the linear special case.
+
+For the `forward` split:
+
+- `train` has `10` forward HDF5 files
+- `valid` has `1` forward HDF5 file
+- each `train` forward file contains `10000` records
+- each `valid` forward file contains `1000` records
+
+Each record is an HDF5 group named like `eid_0_sid_0`:
+
+- `eid` identifies one fixed conservation law `f` (one fixed `(a, b, c)` tuple)
+- `sid` identifies one initial condition for that `f`
+
+Each record contains:
+
+- `equation`
+- `param`
+- `cond_k`
+- `cond_v`
+- `qoi_k`
+- `qoi_v`
+
+Shapes:
+
+- `param`: `(3,)`
+- `cond_k`: `(100, 100, 1)`
+- `cond_v`: `(100, 100, 1)`
+- `qoi_k`: `(100, 100, 1)`
+- `qoi_v`: `(100, 100, 1)`
+
+Meaning:
+
+- each record contains `100` `cond/qoi` pairs
+- each pair contains `100` spatial grid points
+- the last dimension `1` is the scalar field value `u`
+
+Counts for `forward` data:
+
+- different `f` in `train`: `1000`
+- different `f` in `valid`: `10`
+- different `f` in `train + valid`: `1010`
+- different initial conditions per `f`: `100`
+- `cond/qoi` pairs per initial condition: `100`
+
+Concrete example:
+
+- group: `eid_0_sid_0`
+- `equation = consv_cubic_eid0_sid0_fwd_-0.81146836_0.46545625_-0.22184753_200`
+- `param = [-0.81146836, 0.46545625, -0.22184753]`
+
 ## Goal
 
 Make the train/eval data-selection path explicit and auditable:

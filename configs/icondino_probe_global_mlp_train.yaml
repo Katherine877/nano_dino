@@ -29,6 +29,9 @@ probe:
   # Fixed for MLP probe grid (user-specified grid omits n_last_blocks); still configurable.
   n_last_blocks: 2
   mlp_hidden_dim_mult: 2.0
+  save_best_on_improve: true
+  save_best_filename: best_global_mlp_probe.pt
+  save_grid_results_on_improve: true
   grid:
     learning_rates: [0.0001, 0.0002, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5]
     mlp_layers: [1, 2, 3]

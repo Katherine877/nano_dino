@@ -5,13 +5,15 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 repo_name="$(basename "$repo_root")"
 scratch_root="${MY_SCRATCH:-/scratch/${USER:?USER is not set}}"
 runtime_root="${ICON_RUNTIME_ROOT:-$scratch_root/$repo_name}"
+data_root="${ICON_DATA_ROOT:-$scratch_root/data}"
 
 mkdir -p "$runtime_root"
+mkdir -p "$data_root"
 
 link_one() {
   local name="$1"
+  local dst="${2:-$runtime_root/$name}"
   local src="$repo_root/$name"
-  local dst="$runtime_root/$name"
 
   mkdir -p "$dst"
 
@@ -37,6 +39,6 @@ link_one() {
   echo "[link] $src -> $dst"
 }
 
-link_one data
+link_one data "$data_root"
 link_one checkpoints
 link_one outputs

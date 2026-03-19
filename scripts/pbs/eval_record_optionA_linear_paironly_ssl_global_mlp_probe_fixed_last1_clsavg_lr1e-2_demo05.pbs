@@ -1,0 +1,33 @@
+#!/bin/bash
+#PBS -P CFP01-SF-009
+#PBS -j oe
+#PBS -k oed
+#PBS -N lin-mlp1e
+#PBS -l select=1:ngpus=1:ncpus=4:mem=48gb
+#PBS -l walltime=08:00:00
+
+set -eo pipefail
+cd "$PBS_O_WORKDIR"
+source ~/.bashrc
+source scripts/pbs/env.pbs.sh
+set -u
+
+# Task:
+#   Evaluate the best checkpoint produced by the fixed single-candidate GLOBAL MLP probe
+#   (last layer only + CLS/avgpool concat, mlp_layers=2, lr=1e-2) with demo_num sweep 0..5.
+
+OUT_DIR=/scratch/e1583532/nano_dino/outputs/probe/record_optionA_linear_paironly_ssl_global_mlp_fixed_last1_clsavg_lr1e-2
+
+PYTHONPATH="${PYTHONPATH:-}:src" .venv/bin/python -m icondino.probe.eval_global_mlp_probe \
+  data=weno_linear_forward \
+  patch=x_window8 \
+  views=dino_pde \
+  model.heads.ssl_head_type=legacy_mlp \
+  experiment.name=record_optionA_linear_paironly_ssl_global_mlp_probe_fixed_last1_clsavg_lr1e-2_eval \
+  logging.group=record_optionA_linear_paironly_ssl_global_mlp_probe_fixed \
+  logging.run_name=record_optionA_linear_paironly_ssl_global_mlp_last1_clsavg_mlp2_lr1e-2_eval_demo0to5 \
+  probe.probe_checkpoint_path="${OUT_DIR}/best_global_mlp_probe.pt" \
+  eval.demo_num_max=5 \
+  eval.sample_demo_num=5 \
+  "$@"
+
